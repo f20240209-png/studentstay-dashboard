@@ -1,183 +1,51 @@
-# StudentStay Dashboard
+# Homivo — Personal AI Voice Accommodation Agent (Melbourne Prototype)
 
-A human-in-the-loop student accommodation copilot for comparing rental offers, tracking agency conversations, and making safer, evidence-based decisions.
+Homivo is a **B2B2C AI Voice Accommodation Agent** for students and renters looking for accommodation in Melbourne. Renters use Homivo **100% free** (with zero payment/card details required), while accommodation portals (`realestate.com.au`, `Domain`, `Flatmates`) and PBSA operators (`Scape`, `UniLodge`, `Iglu`) monetize through transparent **Sponsored / Featured Partner** placements and pre-qualified leads.
 
-StudentStay turns unstructured property-call transcripts into structured offers, ranks them against a student’s preferences, and keeps sensitive actions—such as withdrawing interest—behind explicit human approval.
+## Core End-to-End Prototype Flow
 
-## What it does
+1. **Weighted Onboarding (Done Once):**
+   * Enter basic contact details (Name, Email, Personal Phone — **no payment card**) and receive a dedicated **AI Voice Agent Phone Number (`+61 3 ....`)** that shields your personal mobile from agency spam.
+   * Set your Melbourne campus/suburbs, weekly budget, move-in dates, and **custom priority weights** (Budget vs. Campus Commute vs. Bills Included vs. Room/Ensuite vs. Lease Flexibility).
+2. **125+ Listings → Filtered Top 15 With 5-Star Ratings (`★`):**
+   * Filters 125+ realistic Melbourne listings across major portals down to your **Top 15 prioritized matches**, ranked `#1` to `#15` with a weighted **Star Rating (`4.9 ★`)**, PTV commute time, and B2B `Sponsored Partner` badges.
+3. **Autonomous Master Agent (Single Command, Zero Micro-Approvals):**
+   * Give a single natural command—e.g. *"Inquire on the top 10 properties"*—and the Master Agent auto-submits your profile using the AI Agent's phone number and executes the voice inquiries without nagging popups.
+4. **Live Two-Way Voice Agent & Clean Property Reports:**
+   * Click **Live Call** on any card to speak live with the AI Voice Agent over your laptop/phone microphone & speakers (**\$0 WebRTC / Speech Engine**) in 3 modes: **Outbound AI Enquiry**, **Inbound Agency Callback**, or **Polite Rejection Call**.
+   * Produces a clean, report-first **Executive Property Report** (verified weekly cost, PCM-to-weekly math, Victorian Tenancy & Scam Shield alerts, pros/watchouts), keeping raw transcripts neatly tucked in an optional secondary tab.
+5. **No-Awkwardness Bulk Rejection Calls:**
+   * Shortlist your top 2–3 properties out of 10 and tell the Master Agent: *"Cancel the other 7 properties"* — the AI Voice Agent calls those 7 agencies to politely withdraw your interest and stop follow-up calls.
 
-* Displays a ranked shortlist of student accommodation offers
-* Compares rent, bills, move-in date, lease length, room type, furnishing, bathroom and missing information
-* Shows the original source transcript behind each offer
-* Lets the student adjust preferences and preview ranking changes
-* Provides a grounded chat interface for questions about the current offers
-* Supports approval-gated withdrawal draft preparation
-* Keeps a clear activity trail for important actions
+---
 
-## Safety model
-
-StudentStay is designed to assist—not replace—the student.
-
-* It does not sign leases, pay deposits, or make bookings
-* It does not send emails automatically
-* A withdrawal action requires individual human approval
-* Approval is tied to the exact reviewed message payload
-* Test drafts are restricted to an approved test recipient
-* Property facts are only taken from stored source records; unknown information stays unknown
-
-## Architecture
-
-```text
-Google Sheets
-    ↓
-Make automation
-    ↓
-StudentStay Dashboard
-    ↓
-Human review and approval
-```
-
-* **Google Sheets** is the operational source of truth for preferences, transcripts, offers, actions and activity logs.
-* **Make** interprets transcripts, applies workflow rules and handles guarded actions.
-* **React + TypeScript** power the dashboard interface.
-* **Cloudflare Workers-compatible runtime** provides API routes and local database support.
-
-## Ranking logic
-
-Offers are evaluated against the student’s preferences using deterministic scoring.
-
-V0 hard filters:
-
-* Weekly budget
-* Latest acceptable move-in date
-* Room type
-* Lease overlap
-
-The current scoring model uses these weights:
-
-| Factor                  | Weight |
-| ----------------------- | -----: |
-| Budget fit              |    40% |
-| Move-in fit             |    20% |
-| Room type fit           |    15% |
-| Lease fit               |    15% |
-| Preference completeness |    10% |
-
-Offers with missing or conflicting data are clearly marked instead of being silently treated as suitable.
-
-## Run locally
-
-### Requirements
-
-* Node.js 24+
-* pnpm 11.25.0+
-* VS Code recommended
-
-### Setup
+## Run Locally (\$0 Zero-Config Setup)
 
 ```bash
-pnpm install --frozen-lockfile
-pnpm setup:local
-pnpm db:local
-pnpm dev
+npm install
+npm run dev
 ```
 
-The included version runs with safe synthetic sample data. You can explore the dashboard, property details, transcript view and preference preview without connecting any external services.
+Open **http://localhost:3000**.
 
-## Optional Make connection
+The prototype works **100% out of the box with zero API keys** using its built-in deterministic Master Agent, Web Speech voice engine, and local session store.
 
-To connect the dashboard to the existing Make workflow, create a local `.env` file:
+### Optional Cloud Upgrades (All Free Tiers — \$0.00)
 
-```env
-STUDENTSTAY_MAKE_URL=
-STUDENTSTAY_MAKE_SECRET=
-STUDENTSTAY_TEST_RECIPIENT=
-NEXT_PUBLIC_STUDENTSTAY_SHEET_URL=
-```
-
-The Make connection is optional for local design work. When connected, it can read and update the linked StudentStay workbook, so use an approved test recipient and retain all approval safeguards.
-
-## Project structure
-
-| Area                                | Location                               |
-| ----------------------------------- | -------------------------------------- |
-| Dashboard UI                        | `components/studentstay/dashboard.tsx` |
-| Styling                             | `app/globals.css`                      |
-| Sample data                         | `lib/current-sheet.json`               |
-| Ranking helpers and types           | `lib/studentstay.ts`                   |
-| API and Make integration safeguards | `lib/server.ts`                        |
-| Chat behaviour                      | `app/api/chat/route.ts`                |
-| Preference updates                  | `app/api/preferences/route.ts`         |
-| Approval-gated actions              | `app/api/actions/route.ts`             |
-| Database schema and migrations      | `db/` and `drizzle/`                   |
+Copy `.env.example` to `.env.local` if you want to connect:
+* `GEMINI_API_KEY` — Free key from [Google AI Studio](https://aistudio.google.com/apikey); upgrades the Master Agent and Live Voice dialogue to **Gemini Helium (`@google/genai`)**.
+* `NEXT_PUBLIC_SUPABASE_URL` & `SUPABASE_SERVICE_ROLE_KEY` — Free [Supabase](https://supabase.com) Postgres persistence (run `supabase/schema.sql` in Supabase SQL Editor).
 
 ## Verification
 
 ```bash
-pnpm typecheck
-pnpm test
-pnpm build
+npm run typecheck
+npm test
+npm run build
 ```
 
-The test suite checks ranking behaviour, preference changes, approval payload integrity, authentication, request origin rules, replay protection and uncertain external responses. It does not send emails or make live external calls.
+## Deploy Free to Vercel in 60 Seconds
 
-## Roadmap
-
-* Connect real inbound agency-call handling through a voice platform
-* Extract and validate multiple offers from conversations
-* Add a production authentication system
-* Deploy the dashboard through a personal cloud account
-* Attach a custom domain
-* Keep all outbound decline actions approval-gated
-
-## Disclaimer
-
-This is a portfolio/demo project using synthetic property data. It is not legal, financial or tenancy advice.
-
-## Future vision
-
-StudentStay’s long-term goal is to become a practical accommodation copilot for students moving to a new city—reducing repeated calls, scattered property information and missed follow-ups while keeping the student in control.
-
-### Voice-agent assisted calls
-
-A future voice agent could answer or place property-enquiry calls after the student gives permission. It would introduce itself clearly as an AI assistant, use the student’s current preferences, and collect only relevant property details such as:
-
-* Weekly rent, bills and bond
-* Room type, furnishing and bathroom details
-* Availability and earliest move-in date
-* Lease duration and application requirements
-* Missing details that need follow-up
-
-After each call, the system would store the transcript, extract structured facts, flag uncertainty or conflicting information, and update the ranked shortlist for the student to review.
-
-### Preference-aware automation
-
-The student would manage their preferences through the dashboard or chatbot—for example, changing budget, move-in date, room type or lease period. Future calls and rankings would use the latest saved preferences automatically, without rebuilding the workflow each time.
-
-### Human control remains central
-
-The system should never make irreversible housing decisions by itself.
-
-* The student reviews every extracted offer and recommendation
-* The voice agent must disclose that it is an AI assistant
-* No lease signing, payment, deposit or booking can be automated
-* Any “not interested” or withdrawal communication requires explicit human approval
-* Approval remains tied to the exact reviewed recipient and message content
-* The system records an audit trail of important actions
-
-### Future technical direction
-
-* Voice platform integration for inbound and approved outbound calls
-* Real-time transcript ingestion and structured offer extraction
-* Follow-up question generation for missing information
-* Better preference management and notification workflows
-* Production authentication, secure cloud database and deployment
-* Custom domain and mobile-friendly dashboard access
-
-The current V0 demonstrates the foundation: structured transcripts, deterministic ranking, evidence-based review and approval-gated actions. The voice agent is a planned extension built on top of that controlled workflow.
-
-
-## Credits
-
-RMIT City campus photograph: Donaldytong, Wikimedia Commons, CC BY-SA 3.0. The image provides campus context only and does not depict a sample property.
-
+1. Push this repository to GitHub.
+2. Import the repository on [Vercel](https://vercel.com/new) (Hobby Plan — **\$0**).
+3. Click **Deploy** (optionally add `GEMINI_API_KEY` and Supabase env vars in Vercel Project Settings).
