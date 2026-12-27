@@ -1,0 +1,846 @@
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import type {
+  CrmActivityRow,
+  CrmDashboardSnapshot,
+  CrmEnquiryRow,
+  CrmLeadRow,
+  CrmLeadStage,
+  CrmPartnerAttribution,
+  CrmPartnerRow,
+  CrmPartnerTier,
+  CrmPipelineStage,
+  CrmVoiceCallRow,
+} from "./crm-types";
+import { resolveSupabaseConfig } from "./env";
+import { MELBOURNE_CATALOG } from "./melbourne-catalog";
+import type { PortalSource, WorkspaceState } from "./types";
+import {
+  runSimulatedCancellationCall,
+  runSimulatedEnquiryCall,
+} from "./voice-simulator";
+
+export const PORTAL_TO_PARTNER_ID: Record<PortalSource, string> = {
+  "Stay with KA": "stay-with-ka",
+  "Scape Living": "scape-living",
+  "Iglu Melbourne": "iglu-melbourne",
+  Amberstudent: "amberstudent",
+  UniLodge: "unilodge",
+  "realestate.com.au": "realestate-au",
+  Domain: "domain-au",
+  "Flatmates.com.au": "flatmates-au",
+};
+
+export const PORTAL_DEFAULT_CPA_AUD: Record<PortalSource, number> = {
+  "Stay with KA": 240,
+  "Scape Living": 200,
+  "Iglu Melbourne": 190,
+  Amberstudent: 150,
+  UniLodge: 165,
+  "realestate.com.au": 60,
+  Domain: 60,
+  "Flatmates.com.au": 45,
+};
+
+export function createSupabaseCrmClient(workspaceId?: string): SupabaseClient | null {
+  const cfg = resolveSupabaseConfig();
+  if (!cfg) return null;
+
+  const headers: Record<string, string> = {};
+  if (workspaceId) {
+    headers["x-workspace-id"] = workspaceId;
+  }
+  if (cfg.serverToken) {
+    headers["x-homivo-server-token"] = cfg.serverToken;
+  }
+
+  return createClient(cfg.url, cfg.apiKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: { headers },
+  });
+}
+
+function deriveLeadStage(
+  state: WorkspaceState,
+  existingStage?: CrmLeadStage
+): CrmLeadStage {
+  if (
+    existingStage === "INSPECTION_BOOKED" ||
+    existingStage === "LEASE_SIGNED" ||
+    existingStage === "ARCHIVED"
+  ) {
+    return existingStage;
+  }
+
+  const runtimeStates = Object.values(state.propertyStates);
+  const shortlisted = runtimeStates.filter((s) => s.stage === "SHORTLISTED").length;
+  const activeEnquiries = runtimeStates.filter(
+    (s) => s.stage !== "RECOMMENDED"
+  ).length;
+
+  if (shortlisted > 0) return "SHORTLIST_READY";
+  if (activeEnquiries > 0) return "AI_ENQUIRING";
+  if (state.profile.onboarded) return "ONBOARDED";
+  return "BROWSING";
+}
+
+export function workspaceHasMeaningfulActivity(state: WorkspaceState): boolean {
+  return (
+    state.profile.onboarded ||
+    Object.keys(state.propertyStates).length > 0 ||
+    state.chatHistory.length > 0 ||
+    state.customListings.length > 0 ||
+    state.activityLog.length > 0
+  );
+}
+
+export async function loadWorkspaceFromSupabase(
+  workspaceId: string
+): Promise<WorkspaceState | null> {
+  const supa = createSupabaseCrmClient(workspaceId);
+  if (!supa) return null;
+
+  const { data, error } = await supa
+    .from("crm_leads")
+    .select("workspace_state")
+    .eq("workspace_id", workspaceId)
+    .maybeSingle();
+
+  if (error || !data?.workspace_state) return null;
+  const ws = data.workspace_state as WorkspaceState;
+  if (!ws || typeof ws !== "object" || !ws.workspaceId) return null;
+  return ws;
+}
+
+export async function syncWorkspaceToSupabaseCrm(
+  state: WorkspaceState,
+  options?: { leadSource?: string; crmNotes?: string; forceStage?: CrmLeadStage }
+): Promise<boolean> {
+  const supa = createSupabaseCrmClient(state.workspaceId);
+  if (!supa) return false;
+
+  if (!workspaceHasMeaningfulActivity(state) && !options?.leadSource) {
+    return false;
+  }
+
+  const now = new Date().toISOString();
+  const fullCatalog = [...state.customListings, ...MELBOURNE_CATALOG];
+  const runtimeEntries = Object.values(state.propertyStates).filter(
+    (entry) => entry.stage !== "RECOMMENDED"
+  );
+
+  // Preserve CRM-owned stage / notes if row already exists
+  const { data: existingLead } = await supa
+    .from("crm_leads")
+    .select("lead_stage, crm_notes, lead_source")
+    .eq("workspace_id", state.workspaceId)
+    .maybeSingle();
+
+  const enquiriesCount = runtimeEntries.length;
+  const shortlistedCount = runtimeEntries.filter(
+    (e) => e.stage === "SHORTLISTED"
+  ).length;
+  const cancelledCount = runtimeEntries.filter(
+    (e) => e.stage === "CANCELLED_BY_AI"
+  ).length;
+
+  const leadStage =
+    options?.forceStage ??
+    deriveLeadStage(
+      state,
+      existingLead?.lead_stage as CrmLeadStage | undefined
+    );
+
+  const { error: leadErr } = await supa.from("crm_leads").upsert(
+    {
+      workspace_id: state.workspaceId,
+      student_name: state.profile.name.trim() || "Guest Student",
+      email: state.profile.email.trim(),
+      personal_phone: state.profile.personalPhone.trim(),
+      ai_agent_phone: state.profile.aiAgentPhone,
+      gender: state.profile.gender || "Prefer not to say",
+      age: state.profile.age ?? null,
+      campus: state.preferences.campus,
+      search_mode: state.preferences.searchMode || "solo",
+      group_size: state.preferences.groupSize || 1,
+      max_weekly_budget: state.preferences.maxWeeklyBudget,
+      preferred_suburbs: state.preferences.preferredSuburbs ?? [],
+      preferred_move_in: state.preferences.preferredMoveIn || "",
+      room_type: state.preferences.roomType || "Any",
+      lead_stage: leadStage,
+      lead_source:
+        options?.leadSource ?? existingLead?.lead_source ?? "Live Web App",
+      crm_notes: options?.crmNotes ?? existingLead?.crm_notes ?? "",
+      onboarded: state.profile.onboarded,
+      enquiries_count: enquiriesCount,
+      shortlisted_count: shortlistedCount,
+      cancelled_count: cancelledCount,
+      workspace_state: state,
+      last_active_at: now,
+      updated_at: now,
+    },
+    { onConflict: "workspace_id" }
+  );
+
+  if (leadErr) {
+    return false;
+  }
+
+  // Sync property enquiries & voice calls
+  if (runtimeEntries.length > 0) {
+    const { data: existingEnquiries } = await supa
+      .from("crm_enquiries")
+      .select("id, pipeline_stage, crm_deal_notes")
+      .eq("workspace_id", state.workspaceId);
+
+    const existingEnqMap = new Map(
+      (existingEnquiries ?? []).map((row) => [
+        row.id as string,
+        row as { id: string; pipeline_stage: CrmPipelineStage; crm_deal_notes: string },
+      ])
+    );
+
+    const enquiryRows: Record<string, unknown>[] = [];
+    const callRows: Record<string, unknown>[] = [];
+
+    for (const rt of runtimeEntries) {
+      const listing = fullCatalog.find((item) => item.id === rt.propertyId);
+      if (!listing) continue;
+
+      const enquiryId = `${state.workspaceId}::${rt.propertyId}`;
+      const prev = existingEnqMap.get(enquiryId);
+
+      // Preserve CRM progression (INSPECTION_BOOKED / LEASE_SIGNED) unless cancelled
+      let pipelineStage: CrmPipelineStage = rt.stage as CrmPipelineStage;
+      if (
+        rt.stage !== "CANCELLED_BY_AI" &&
+        (prev?.pipeline_stage === "INSPECTION_BOOKED" ||
+          prev?.pipeline_stage === "LEASE_SIGNED")
+      ) {
+        pipelineStage = prev.pipeline_stage;
+      }
+
+      const partnerId = PORTAL_TO_PARTNER_ID[listing.sourcePortal] ?? null;
+      const cpaAud = PORTAL_DEFAULT_CPA_AUD[listing.sourcePortal] ?? 60;
+
+      enquiryRows.push({
+        id: enquiryId,
+        workspace_id: state.workspaceId,
+        partner_id: partnerId,
+        property_id: listing.id,
+        property_title: listing.title,
+        suburb: listing.suburb,
+        source_portal: listing.sourcePortal,
+        agency_name: listing.agencyName,
+        agency_phone: listing.agencyPhone,
+        listing_url: listing.listingUrl,
+        pipeline_stage: pipelineStage,
+        quoted_weekly_rent: listing.weeklyRent,
+        verified_weekly_rent: rt.verifiedWeeklyRent ?? null,
+        verified_total_weekly_cost: rt.verifiedTotalWeeklyCost ?? null,
+        bills_included: rt.verifiedBillsIncluded ?? listing.billsIncluded,
+        recommendation: rt.report?.recommendation ?? null,
+        executive_summary: rt.report?.executiveSummary ?? "",
+        price_conflict_note: rt.priceConflictNote ?? null,
+        scam_or_pressure_flag: Boolean(rt.scamOrPressureFlag),
+        cancellation_note: rt.cancellationNote ?? null,
+        estimated_partner_revenue_aud:
+          pipelineStage === "CANCELLED_BY_AI" ? 0 : cpaAud,
+        crm_deal_notes: prev?.crm_deal_notes ?? "",
+        enquired_at: rt.enquiredAt ?? now,
+        shortlisted_at: rt.shortlistedAt ?? null,
+        cancelled_at: rt.cancelledAt ?? null,
+        updated_at: now,
+      });
+
+      if (rt.report) {
+        const callId = `${state.workspaceId}::${rt.propertyId}::${rt.report.callDirection}`;
+        callRows.push({
+          id: callId,
+          workspace_id: state.workspaceId,
+          enquiry_id: enquiryId,
+          property_id: listing.id,
+          property_title: listing.title,
+          agency_name: listing.agencyName,
+          agent_contact_name: listing.agentContactName,
+          ai_phone: state.profile.aiAgentPhone,
+          counterparty_phone: listing.agencyPhone,
+          call_direction: rt.report.callDirection,
+          call_status: "COMPLETED",
+          duration_sec: rt.report.callDurationSec,
+          headline: rt.report.headline,
+          outcome_recommendation: rt.report.recommendation,
+          scam_or_pressure_flag: Boolean(rt.scamOrPressureFlag),
+          verified_facts: rt.report.verifiedFacts ?? [],
+          transcript_turns: rt.report.transcriptTurns ?? [],
+          completed_at: rt.report.completedAt || now,
+        });
+      }
+    }
+
+    if (enquiryRows.length > 0) {
+      await supa
+        .from("crm_enquiries")
+        .upsert(enquiryRows, { onConflict: "id" });
+    }
+    if (callRows.length > 0) {
+      await supa
+        .from("crm_voice_calls")
+        .upsert(callRows, { onConflict: "id" });
+    }
+  }
+
+  // Sync latest 25 activity events
+  const activities = state.activityLog.slice(0, 25).map((ev) => ({
+    id: `${state.workspaceId}::${ev.id}`,
+    workspace_id: state.workspaceId,
+    event_type: ev.type,
+    title: ev.title,
+    details: ev.details,
+    property_id: ev.propertyId ?? null,
+    occurred_at: ev.timestamp || now,
+  }));
+
+  if (activities.length > 0) {
+    await supa
+      .from("crm_activities")
+      .upsert(activities, { onConflict: "id" });
+  }
+
+  return true;
+}
+
+export async function seedShowcaseCrmDataIfEmpty(): Promise<void> {
+  const supa = createSupabaseCrmClient();
+  if (!supa) return;
+
+  const { count } = await supa
+    .from("crm_leads")
+    .select("workspace_id", { count: "exact", head: true });
+
+  if ((count ?? 0) > 0) return;
+
+  await seedShowcaseCrmLeads();
+}
+
+export async function seedShowcaseCrmLeads(): Promise<void> {
+  const kaYarra = MELBOURNE_CATALOG.find((c) => c.id === "KA-SB-YARRA") ?? MELBOURNE_CATALOG[0];
+  const ka1Bed = MELBOURNE_CATALOG.find((c) => c.id === "KA-SB-1BED") ?? MELBOURNE_CATALOG[1];
+  const scape = MELBOURNE_CATALOG.find((c) => c.sourcePortal === "Scape Living") ?? MELBOURNE_CATALOG[2];
+  const iglu = MELBOURNE_CATALOG.find((c) => c.sourcePortal === "Iglu Melbourne") ?? MELBOURNE_CATALOG[3];
+  const groupApt =
+    MELBOURNE_CATALOG.find((c) => (c.bedrooms ?? 1) >= 3) ?? MELBOURNE_CATALOG[5];
+
+  // Showcase Lead 1: Riya Sharma (RMIT City, Solo, Lease Signed with Stay with KA Southbank!)
+  const riyaState: WorkspaceState = {
+    workspaceId: "ws-showcase-riya-rmit",
+    updatedAt: new Date().toISOString(),
+    totalCatalogSize: MELBOURNE_CATALOG.length,
+    profile: {
+      name: "Riya Sharma",
+      gender: "Female",
+      age: 22,
+      email: "riya.sharma@student.rmit.edu.au",
+      personalPhone: "+61 412 884 319",
+      aiAgentPhone: "+61 3 9042 7184",
+      onboarded: true,
+      locationGuideSeen: true,
+    },
+    preferences: {
+      searchMode: "solo",
+      groupSize: 1,
+      searchScope: "selected-suburbs",
+      campus: "rmit-city",
+      preferredSuburbs: ["Southbank", "Melbourne CBD"],
+      maxWeeklyBudget: 440,
+      preferredMoveIn: "2027-02-08",
+      latestMoveIn: "2027-02-20",
+      minLeaseWeeks: 16,
+      maxLeaseWeeks: 52,
+      roomType: "Studio",
+      privateBathroom: "Required",
+      furnished: true,
+      billsIncluded: "Required",
+      weights: { budget: 35, location: 30, bills: 20, roomAndBath: 10, lease: 5 },
+    },
+    propertyStates: {},
+    customListings: [],
+    chatHistory: [],
+    activityLog: [
+      {
+        id: "riya-act-1",
+        timestamp: new Date().toISOString(),
+        type: "SHORTLISTED",
+        title: "Shortlisted Stay with KA Southbank Suite & Cancelled 1 Backup",
+        details: "Homivo Voice AI verified $395/wk all-inclusive Yarra Promenade Suite and politely cancelled backup PBSA call.",
+        propertyId: kaYarra.id,
+      },
+    ],
+  };
+
+  const riyaKaCall = runSimulatedEnquiryCall(
+    kaYarra,
+    riyaState.profile,
+    riyaState.preferences
+  );
+  riyaState.propertyStates[kaYarra.id] = {
+    ...riyaKaCall,
+    stage: "SHORTLISTED",
+    shortlistedAt: new Date().toISOString(),
+  };
+  const riyaScapeCall = runSimulatedEnquiryCall(
+    scape,
+    riyaState.profile,
+    riyaState.preferences
+  );
+  riyaState.propertyStates[scape.id] = runSimulatedCancellationCall(
+    scape,
+    riyaState.profile,
+    riyaScapeCall
+  );
+
+  await syncWorkspaceToSupabaseCrm(riyaState, {
+    leadSource: "Organic Student Signup",
+    crmNotes: "Confirmed Feb Semester 1 arrival. Direct Stay with KA Southbank booking ($240 AUD partner CPA).",
+    forceStage: "LEASE_SIGNED",
+  });
+
+  // Showcase Lead 2: Arjun, Liam & 2 Mates (4-Person Group Rent-Split near UniMelb / RMIT)
+  const arjunState: WorkspaceState = {
+    workspaceId: "ws-showcase-arjun-group4",
+    updatedAt: new Date().toISOString(),
+    totalCatalogSize: MELBOURNE_CATALOG.length,
+    profile: {
+      name: "Arjun Mehta (Group of 4)",
+      gender: "Male",
+      age: 21,
+      email: "arjun.mehta@student.unimelb.edu.au",
+      personalPhone: "+61 431 552 904",
+      aiAgentPhone: "+61 3 9061 3390",
+      onboarded: true,
+      locationGuideSeen: true,
+    },
+    preferences: {
+      searchMode: "group",
+      groupSize: 4,
+      searchScope: "all-melbourne",
+      campus: "unimelb-parkville",
+      preferredSuburbs: ["Carlton", "Southbank", "North Melbourne"],
+      maxWeeklyBudget: 340,
+      preferredMoveIn: "2027-02-01",
+      latestMoveIn: "2027-02-15",
+      minLeaseWeeks: 26,
+      maxLeaseWeeks: 52,
+      roomType: "Entire apartment / flat",
+      privateBathroom: "Any",
+      furnished: false,
+      billsIncluded: "Preferred",
+      weights: { budget: 40, location: 25, bills: 10, roomAndBath: 15, lease: 10 },
+    },
+    propertyStates: {},
+    customListings: [],
+    chatHistory: [],
+    activityLog: [
+      {
+        id: "arjun-act-1",
+        timestamp: new Date().toISOString(),
+        type: "VOICE_CALL_COMPLETED",
+        title: "AI Verified 4-Share Split Rent & Inspection Availability",
+        details: "Confirmed co-tenancy lease acceptance for 4 UniMelb students (~$300/person/wk).",
+        propertyId: groupApt.id,
+      },
+    ],
+  };
+
+  const arjunAptCall = runSimulatedEnquiryCall(
+    groupApt,
+    arjunState.profile,
+    arjunState.preferences
+  );
+  arjunState.propertyStates[groupApt.id] = {
+    ...arjunAptCall,
+    stage: "SHORTLISTED",
+    shortlistedAt: new Date().toISOString(),
+  };
+
+  await syncWorkspaceToSupabaseCrm(arjunState, {
+    leadSource: "UniMelb WhatsApp Referral",
+    crmNotes: "4 engineering mates sharing rent. Parents viewing /share/ws-showcase-arjun-group4 PDF report.",
+    forceStage: "INSPECTION_BOOKED",
+  });
+
+  // Showcase Lead 3: Chloe Tan (Monash Caulfield, Comparing Stay with KA 1-Bed & Iglu)
+  const chloeState: WorkspaceState = {
+    workspaceId: "ws-showcase-chloe-monash",
+    updatedAt: new Date().toISOString(),
+    totalCatalogSize: MELBOURNE_CATALOG.length,
+    profile: {
+      name: "Chloe Tan",
+      gender: "Female",
+      age: 20,
+      email: "chloe.tan@student.monash.edu",
+      personalPhone: "+61 408 712 440",
+      aiAgentPhone: "+61 3 9084 5512",
+      onboarded: true,
+      locationGuideSeen: true,
+    },
+    preferences: {
+      searchMode: "solo",
+      groupSize: 1,
+      searchScope: "selected-suburbs",
+      campus: "monash-caulfield",
+      preferredSuburbs: ["Southbank", "Melbourne CBD", "Caulfield"],
+      maxWeeklyBudget: 460,
+      preferredMoveIn: "2027-02-10",
+      latestMoveIn: "2027-02-24",
+      minLeaseWeeks: 24,
+      maxLeaseWeeks: 52,
+      roomType: "Any",
+      privateBathroom: "Required",
+      furnished: true,
+      billsIncluded: "Preferred",
+      weights: { budget: 30, location: 25, bills: 20, roomAndBath: 15, lease: 10 },
+    },
+    propertyStates: {},
+    customListings: [],
+    chatHistory: [],
+    activityLog: [
+      {
+        id: "chloe-act-1",
+        timestamp: new Date().toISOString(),
+        type: "AUTO_ENQUIRY",
+        title: "Batch Voice Enquiry Completed Across 2 Featured Partners",
+        details: "Verified bills & bond on Stay with KA 1-Bed Apartment and Iglu Flagstaff.",
+        propertyId: ka1Bed.id,
+      },
+    ],
+  };
+
+  chloeState.propertyStates[ka1Bed.id] = {
+    ...runSimulatedEnquiryCall(ka1Bed, chloeState.profile, chloeState.preferences),
+    stage: "SHORTLISTED",
+    shortlistedAt: new Date().toISOString(),
+  };
+  chloeState.propertyStates[iglu.id] = runSimulatedEnquiryCall(
+    iglu,
+    chloeState.profile,
+    chloeState.preferences
+  );
+
+  await syncWorkspaceToSupabaseCrm(chloeState, {
+    leadSource: "Melbourne Housing Guide",
+    crmNotes: "High-intent international arrival comparing Southbank 1-Bed vs Iglu ensuite.",
+    forceStage: "SHORTLIST_READY",
+  });
+
+  // Upgrade Riya's Stay with KA deal to LEASE_SIGNED and Arjun's deal to INSPECTION_BOOKED
+  const supa = createSupabaseCrmClient();
+  if (supa) {
+    await supa
+      .from("crm_enquiries")
+      .update({
+        pipeline_stage: "LEASE_SIGNED",
+        crm_deal_notes: "24-week Southbank mid-term agreement signed. $240 AUD partner invoice ready.",
+      })
+      .eq("id", `ws-showcase-riya-rmit::${kaYarra.id}`);
+
+    await supa
+      .from("crm_enquiries")
+      .update({
+        pipeline_stage: "INSPECTION_BOOKED",
+        crm_deal_notes: "Group Saturday 11:30 AM video + in-person inspection confirmed by AI.",
+      })
+      .eq("id", `ws-showcase-arjun-group4::${groupApt.id}`);
+  }
+}
+
+export async function getCrmDashboardSnapshot(): Promise<CrmDashboardSnapshot> {
+  const cfg = resolveSupabaseConfig();
+  const supa = createSupabaseCrmClient();
+
+  if (!supa || !cfg) {
+    return {
+      connected: false,
+      projectRef: "unconfigured",
+      region: "ap-southeast-2",
+      syncedAt: new Date().toISOString(),
+      metrics: {
+        totalLeads: 0,
+        onboardedLeads: 0,
+        groupLeads: 0,
+        totalEnquiries: 0,
+        activePipelineDeals: 0,
+        shortlistedDeals: 0,
+        inspectionsBooked: 0,
+        leasesSigned: 0,
+        cancelledByAi: 0,
+        totalVoiceCalls: 0,
+        totalCallMinutes: 0,
+        redFlagsCaught: 0,
+        pipelineRevenueAud: 0,
+        confirmedRevenueAud: 0,
+      },
+      partners: [],
+      leads: [],
+      enquiries: [],
+      voiceCalls: [],
+      activities: [],
+    };
+  }
+
+  await seedShowcaseCrmDataIfEmpty();
+
+  const [partnersRes, leadsRes, enquiriesRes, callsRes, activitiesRes] =
+    await Promise.all([
+      supa
+        .from("crm_partners")
+        .select("*")
+        .order("estimated_cpa_aud", { ascending: false }),
+      supa
+        .from("crm_leads")
+        .select(
+          "workspace_id, student_name, email, personal_phone, ai_agent_phone, gender, age, campus, search_mode, group_size, max_weekly_budget, preferred_suburbs, preferred_move_in, room_type, lead_stage, lead_source, assigned_advisor, crm_notes, onboarded, enquiries_count, shortlisted_count, cancelled_count, last_active_at, created_at, updated_at"
+        )
+        .order("updated_at", { ascending: false })
+        .limit(100),
+      supa
+        .from("crm_enquiries")
+        .select("*")
+        .order("updated_at", { ascending: false })
+        .limit(200),
+      supa
+        .from("crm_voice_calls")
+        .select("*")
+        .order("completed_at", { ascending: false })
+        .limit(150),
+      supa
+        .from("crm_activities")
+        .select("*")
+        .order("occurred_at", { ascending: false })
+        .limit(80),
+    ]);
+
+  const partnersRaw = (partnersRes.data ?? []) as CrmPartnerRow[];
+  const leads = (leadsRes.data ?? []) as CrmLeadRow[];
+  const leadMap = new Map(leads.map((l) => [l.workspace_id, l]));
+
+  const enquiries = ((enquiriesRes.data ?? []) as CrmEnquiryRow[]).map((enq) => {
+    const lead = leadMap.get(enq.workspace_id);
+    return {
+      ...enq,
+      student_name: lead?.student_name ?? "Guest Student",
+      student_campus: lead?.campus ?? "rmit-city",
+      ai_agent_phone: lead?.ai_agent_phone ?? "",
+    };
+  });
+
+  const voiceCalls = ((callsRes.data ?? []) as CrmVoiceCallRow[]).map((call) => {
+    const lead = leadMap.get(call.workspace_id);
+    return {
+      ...call,
+      student_name: lead?.student_name ?? "Guest Student",
+    };
+  });
+
+  const activities = (activitiesRes.data ?? []) as CrmActivityRow[];
+
+  const partners: CrmPartnerAttribution[] = partnersRaw.map((p) => {
+    const partnerEnqs = enquiries.filter((e) => e.partner_id === p.id);
+    const activeDeals = partnerEnqs.filter(
+      (e) => e.pipeline_stage !== "CANCELLED_BY_AI"
+    );
+    const shortlistedDeals = partnerEnqs.filter(
+      (e) =>
+        e.pipeline_stage === "SHORTLISTED" ||
+        e.pipeline_stage === "INSPECTION_BOOKED" ||
+        e.pipeline_stage === "LEASE_SIGNED"
+    ).length;
+    const inspectionsBooked = partnerEnqs.filter(
+      (e) => e.pipeline_stage === "INSPECTION_BOOKED"
+    ).length;
+    const leasesSigned = partnerEnqs.filter(
+      (e) => e.pipeline_stage === "LEASE_SIGNED"
+    ).length;
+
+    return {
+      ...p,
+      enquiriesSent: partnerEnqs.length,
+      shortlistedDeals,
+      inspectionsBooked,
+      leasesSigned,
+      pipelineRevenueAud: activeDeals.length * p.estimated_cpa_aud,
+      confirmedRevenueAud: leasesSigned * p.estimated_cpa_aud,
+    };
+  });
+
+  const activePipelineDeals = enquiries.filter(
+    (e) => e.pipeline_stage !== "CANCELLED_BY_AI"
+  );
+  const shortlistedDeals = enquiries.filter(
+    (e) => e.pipeline_stage === "SHORTLISTED"
+  ).length;
+  const inspectionsBooked = enquiries.filter(
+    (e) => e.pipeline_stage === "INSPECTION_BOOKED"
+  ).length;
+  const leasesSigned = enquiries.filter(
+    (e) => e.pipeline_stage === "LEASE_SIGNED"
+  ).length;
+  const cancelledByAi = enquiries.filter(
+    (e) => e.pipeline_stage === "CANCELLED_BY_AI"
+  ).length;
+
+  const totalCallSec = voiceCalls.reduce(
+    (acc, c) => acc + (c.duration_sec || 0),
+    0
+  );
+
+  const pipelineRevenueAud = activePipelineDeals.reduce(
+    (acc, e) => acc + (e.estimated_partner_revenue_aud || 0),
+    0
+  );
+  const confirmedRevenueAud = enquiries
+    .filter((e) => e.pipeline_stage === "LEASE_SIGNED")
+    .reduce((acc, e) => acc + (e.estimated_partner_revenue_aud || 0), 0);
+
+  const projectRef =
+    cfg.url.match(/https:\/\/([^.]+)\.supabase\.co/)?.[1] ?? "homivo-ai";
+
+  return {
+    connected: true,
+    projectRef,
+    region: "Sydney (ap-southeast-2)",
+    syncedAt: new Date().toISOString(),
+    metrics: {
+      totalLeads: leads.length,
+      onboardedLeads: leads.filter((l) => l.onboarded).length,
+      groupLeads: leads.filter((l) => l.search_mode === "group").length,
+      totalEnquiries: enquiries.length,
+      activePipelineDeals: activePipelineDeals.length,
+      shortlistedDeals,
+      inspectionsBooked,
+      leasesSigned,
+      cancelledByAi,
+      totalVoiceCalls: voiceCalls.length,
+      totalCallMinutes: Math.max(1, Math.round(totalCallSec / 60)),
+      redFlagsCaught: enquiries.filter(
+        (e) => e.scam_or_pressure_flag || Boolean(e.price_conflict_note)
+      ).length,
+      pipelineRevenueAud,
+      confirmedRevenueAud,
+    },
+    partners,
+    leads,
+    enquiries,
+    voiceCalls,
+    activities,
+  };
+}
+
+export async function updateCrmEnquiryDeal(params: {
+  enquiryId: string;
+  pipelineStage?: CrmPipelineStage;
+  crmDealNotes?: string;
+}): Promise<void> {
+  const supa = createSupabaseCrmClient();
+  if (!supa) return;
+
+  const patch: Record<string, unknown> = {
+    updated_at: new Date().toISOString(),
+  };
+  if (params.pipelineStage) {
+    patch.pipeline_stage = params.pipelineStage;
+  }
+  if (params.crmDealNotes !== undefined) {
+    patch.crm_deal_notes = params.crmDealNotes;
+  }
+
+  const { data: updated } = await supa
+    .from("crm_enquiries")
+    .update(patch)
+    .eq("id", params.enquiryId)
+    .select("workspace_id, pipeline_stage")
+    .maybeSingle();
+
+  if (
+    updated?.workspace_id &&
+    (params.pipelineStage === "LEASE_SIGNED" ||
+      params.pipelineStage === "INSPECTION_BOOKED")
+  ) {
+    await supa
+      .from("crm_leads")
+      .update({
+        lead_stage: params.pipelineStage,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("workspace_id", updated.workspace_id);
+  }
+}
+
+export async function updateCrmLeadRecord(params: {
+  workspaceId: string;
+  leadStage?: CrmLeadStage;
+  assignedAdvisor?: string;
+  crmNotes?: string;
+}): Promise<void> {
+  const supa = createSupabaseCrmClient();
+  if (!supa) return;
+
+  const patch: Record<string, unknown> = {
+    updated_at: new Date().toISOString(),
+  };
+  if (params.leadStage) patch.lead_stage = params.leadStage;
+  if (params.assignedAdvisor !== undefined) {
+    patch.assigned_advisor = params.assignedAdvisor;
+  }
+  if (params.crmNotes !== undefined) patch.crm_notes = params.crmNotes;
+
+  await supa
+    .from("crm_leads")
+    .update(patch)
+    .eq("workspace_id", params.workspaceId);
+}
+
+export async function upsertCrmPartnerRecord(params: {
+  id: string;
+  name: string;
+  portalSource: string;
+  partnerTier: CrmPartnerTier;
+  commissionModel: string;
+  estimatedCpaAud: number;
+  integrationMode: string;
+  contactName?: string;
+  contactEmail?: string;
+  contactPhone?: string;
+  websiteUrl?: string;
+  notes?: string;
+  active?: boolean;
+}): Promise<void> {
+  const supa = createSupabaseCrmClient();
+  if (!supa) return;
+
+  const cleanId =
+    params.id
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, "-")
+      .replace(/^-|-$/g, "") || `partner-${Date.now()}`;
+
+  await supa.from("crm_partners").upsert(
+    {
+      id: cleanId,
+      name: params.name.trim(),
+      portal_source: params.portalSource.trim() || params.name.trim(),
+      partner_tier: params.partnerTier,
+      commission_model: params.commissionModel.trim(),
+      estimated_cpa_aud: Math.max(0, Number(params.estimatedCpaAud) || 0),
+      integration_mode:
+        params.integrationMode.trim() || "Direct Webhook + Homivo Voice Line",
+      contact_name: params.contactName?.trim() ?? "",
+      contact_email: params.contactEmail?.trim() ?? "",
+      contact_phone: params.contactPhone?.trim() ?? "",
+      website_url: params.websiteUrl?.trim() ?? "",
+      notes: params.notes?.trim() ?? "",
+      active: params.active ?? true,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: "id" }
+  );
+}

@@ -1,10 +1,13 @@
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { resolveGeminiApiKey } from "./env";
+import { resolveGeminiApiKey, resolveSupabaseConfig } from "./env";
 import { MELBOURNE_CATALOG } from "./melbourne-catalog";
 import { rankAndSelectTop15 } from "./scoring";
 import { buildSuburbRecommendations } from "./suburb-advisor";
+import {
+  loadWorkspaceFromSupabase,
+  syncWorkspaceToSupabaseCrm,
+} from "./supabase-crm";
 import type { WorkspaceSnapshot, WorkspaceState } from "./types";
 
 const GLOBAL_MEMORY_CACHE = (
@@ -13,13 +16,6 @@ const GLOBAL_MEMORY_CACHE = (
 
 (globalThis as unknown as { __studentStayWorkspaces?: Map<string, WorkspaceState> }).__studentStayWorkspaces =
   GLOBAL_MEMORY_CACHE;
-
-function getSupabaseAdmin(): SupabaseClient | null {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!url || !key) return null;
-  return createClient(url, key, { auth: { persistSession: false } });
-}
 
 function localStorePath(): string {
   if (process.env.VERCEL) {
@@ -44,7 +40,7 @@ function writeLocalFileMap(record: Record<string, WorkspaceState>): void {
     mkdirSync(path.dirname(file), { recursive: true });
     writeFileSync(file, JSON.stringify(record, null, 2), "utf8");
   } catch {
-    // Serverless read-only filesystems (e.g. Vercel without Supabase configured yet) gracefully fall back to GLOBAL_MEMORY_CACHE
+    // Serverless fallback handled via Supabase + GLOBAL_MEMORY_CACHE
   }
 }
 
@@ -107,20 +103,13 @@ export function createDefaultWorkspace(workspaceId: string): WorkspaceState {
 }
 
 export async function loadWorkspace(workspaceId: string): Promise<WorkspaceState> {
-  const cleanId = workspaceId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 64) || "default-demo";
-  const supa = getSupabaseAdmin();
+  const cleanId =
+    workspaceId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 64) || "default-demo";
 
-  if (supa) {
-    const { data } = await supa
-      .from("studentstay_workspaces")
-      .select("state")
-      .eq("id", cleanId)
-      .maybeSingle();
-    if (data?.state) {
-      const state = data.state as WorkspaceState;
-      GLOBAL_MEMORY_CACHE.set(cleanId, state);
-      return state;
-    }
+  const fromSupa = await loadWorkspaceFromSupabase(cleanId);
+  if (fromSupa) {
+    GLOBAL_MEMORY_CACHE.set(cleanId, fromSupa);
+    return fromSupa;
   }
 
   const mem = GLOBAL_MEMORY_CACHE.get(cleanId);
@@ -132,8 +121,9 @@ export async function loadWorkspace(workspaceId: string): Promise<WorkspaceState
     return disk;
   }
 
+  // Return fresh in-memory workspace without writing empty guest sessions into CRM until user interacts
   const fresh = createDefaultWorkspace(cleanId);
-  await saveWorkspace(fresh);
+  GLOBAL_MEMORY_CACHE.set(cleanId, fresh);
   return fresh;
 }
 
@@ -146,14 +136,7 @@ export async function saveWorkspace(state: WorkspaceState): Promise<WorkspaceSta
   disk[state.workspaceId] = state;
   writeLocalFileMap(disk);
 
-  const supa = getSupabaseAdmin();
-  if (supa) {
-    await supa.from("studentstay_workspaces").upsert({
-      id: state.workspaceId,
-      state,
-      updated_at: state.updatedAt,
-    });
-  }
+  await syncWorkspaceToSupabaseCrm(state);
 
   return state;
 }
@@ -201,5 +184,8 @@ export function buildSnapshot(state: WorkspaceState): WorkspaceSnapshot {
     chatHistory: state.chatHistory,
     activityLog: state.activityLog.slice(0, 50),
     llmMode: resolveGeminiApiKey() ? "gemini-helium" : "built-in-engine",
+    databaseMode: resolveSupabaseConfig()
+      ? "supabase-postgres"
+      : "local-fallback",
   };
 }

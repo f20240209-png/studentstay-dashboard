@@ -350,4 +350,5 @@ export type WorkspaceSnapshot = {
   chatHistory: AgentChatMessage[];
   activityLog: ActivityEvent[];
   llmMode: "gemini-helium" | "built-in-engine";
+  databaseMode?: "supabase-postgres" | "local-fallback";
 };
