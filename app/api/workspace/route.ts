@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { MELBOURNE_CATALOG } from "@/lib/melbourne-catalog";
+import { clientIp, rateLimit, tooManyRequests } from "@/lib/rate-limit";
 import {
   buildSnapshot,
   createDefaultWorkspace,
@@ -30,6 +31,8 @@ function getWorkspaceId(request: Request): string {
 }
 
 export async function GET(request: Request) {
+  const limit = rateLimit(`ws:get:${clientIp(request)}`, 120, 60_000);
+  if (!limit.ok) return tooManyRequests(limit.retryAfterSec);
   const workspaceId = getWorkspaceId(request);
   const state = await loadWorkspace(workspaceId);
   return NextResponse.json(buildSnapshot(state), {
@@ -38,6 +41,8 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  const limit = rateLimit(`ws:post:${clientIp(request)}`, 60, 60_000);
+  if (!limit.ok) return tooManyRequests(limit.retryAfterSec);
   try {
     const workspaceId = getWorkspaceId(request);
     const body = (await request.json()) as {

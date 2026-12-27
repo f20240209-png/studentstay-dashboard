@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { MELBOURNE_CATALOG } from "@/lib/melbourne-catalog";
+import { clientIp, rateLimit, tooManyRequests } from "@/lib/rate-limit";
 import { formatAud } from "@/lib/scoring";
 import { buildSnapshot, loadWorkspace, saveWorkspace } from "@/lib/store";
 import type { TranscriptTurn } from "@/lib/types";
@@ -8,7 +9,12 @@ import {
   runSimulatedEnquiryCall,
 } from "@/lib/voice-simulator";
 
+const CALL_MODES = ["OUTBOUND_ENQUIRY", "INBOUND_CALLBACK", "OUTBOUND_CANCELLATION"];
+
 export async function POST(request: Request) {
+  const limit = rateLimit(`complete:min:${clientIp(request)}`, 20, 60_000);
+  if (!limit.ok) return tooManyRequests(limit.retryAfterSec);
+
   try {
     const workspaceId =
       request.headers.get("x-workspace-id") || "melbourne-demo-session";
@@ -18,6 +24,18 @@ export async function POST(request: Request) {
       turns: TranscriptTurn[];
       durationSec?: number;
     };
+
+    if (
+      !Array.isArray(body.turns) ||
+      body.turns.length > 40 ||
+      !CALL_MODES.includes(body.callMode)
+    ) {
+      return NextResponse.json({ error: "Invalid request" }, { status: 400 });
+    }
+    body.turns = body.turns.map((t) => ({
+      ...t,
+      text: String(t.text ?? "").slice(0, 800),
+    }));
 
     const state = await loadWorkspace(workspaceId);
     const fullCatalog = [...state.customListings, ...MELBOURNE_CATALOG];

@@ -1,8 +1,12 @@
 import { NextResponse } from "next/server";
+import { guardAdminApi } from "@/lib/admin-auth";
 import fs from "node:fs";
 import path from "node:path";
 
-export async function POST() {
+export async function POST(request: Request) {
+  const denied = await guardAdminApi(request);
+  if (denied) return denied;
+
   const apiKey = process.env.RAPIDAPI_KEY?.trim();
   if (!apiKey) {
     return NextResponse.json(

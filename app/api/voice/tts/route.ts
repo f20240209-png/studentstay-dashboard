@@ -1,6 +1,7 @@
 import { GoogleGenAI } from "@google/genai";
 import { NextResponse } from "next/server";
 import { resolveGeminiApiKey } from "@/lib/env";
+import { clientIp, rateLimit, tooManyRequests } from "@/lib/rate-limit";
 
 const TTS_MEMORY_CACHE = (
   globalThis as unknown as { __homeyTtsCache?: Map<string, Uint8Array> }
@@ -11,6 +12,12 @@ const TTS_MEMORY_CACHE = (
 ).__homeyTtsCache = TTS_MEMORY_CACHE;
 
 export async function POST(request: Request) {
+  const ip = clientIp(request);
+  const perMinute = rateLimit(`tts:min:${ip}`, 20, 60_000);
+  if (!perMinute.ok) return tooManyRequests(perMinute.retryAfterSec);
+  const perHour = rateLimit(`tts:hour:${ip}`, 200, 60 * 60_000);
+  if (!perHour.ok) return tooManyRequests(perHour.retryAfterSec);
+
   try {
     const body = (await request.json()) as {
       text?: string;

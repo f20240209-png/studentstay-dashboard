@@ -331,6 +331,17 @@ export default function CrmDashboard({
               <ArrowLeft className="h-3.5 w-3.5" />
               <span>Student App</span>
             </Link>
+
+            <button
+              type="button"
+              onClick={async () => {
+                await fetch("/api/admin/login", { method: "DELETE" });
+                window.location.href = "/admin/login";
+              }}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#DCDCD0] bg-white hover:bg-[#F2F1EA] px-3.5 py-1.5 text-xs font-bold text-[#26322E] transition"
+            >
+              <span>Sign out</span>
+            </button>
           </div>
         </div>
       </header>

@@ -1,13 +1,20 @@
 import { NextResponse } from "next/server";
 import { runMasterAgentCommand } from "@/lib/master-agent";
+import { clientIp, rateLimit, tooManyRequests } from "@/lib/rate-limit";
 import { buildSnapshot, loadWorkspace, saveWorkspace } from "@/lib/store";
 
 export async function POST(request: Request) {
+  const ip = clientIp(request);
+  const perMinute = rateLimit(`agent:min:${ip}`, 12, 60_000);
+  if (!perMinute.ok) return tooManyRequests(perMinute.retryAfterSec);
+  const perHour = rateLimit(`agent:hour:${ip}`, 120, 60 * 60_000);
+  if (!perHour.ok) return tooManyRequests(perHour.retryAfterSec);
+
   try {
     const workspaceId =
       request.headers.get("x-workspace-id") || "melbourne-demo-session";
     const body = (await request.json()) as { message?: string };
-    const text = body.message?.trim();
+    const text = typeof body.message === "string" ? body.message.trim().slice(0, 1000) : undefined;
 
     if (!text) {
       return NextResponse.json(

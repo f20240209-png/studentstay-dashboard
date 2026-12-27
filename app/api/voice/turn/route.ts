@@ -2,10 +2,19 @@ import { GoogleGenAI } from "@google/genai";
 import { NextResponse } from "next/server";
 import { resolveGeminiApiKey } from "@/lib/env";
 import { MELBOURNE_CATALOG } from "@/lib/melbourne-catalog";
+import { clientIp, rateLimit, tooManyRequests } from "@/lib/rate-limit";
 import { loadWorkspace } from "@/lib/store";
 import type { TranscriptTurn } from "@/lib/types";
 
+const CALL_MODES = ["OUTBOUND_ENQUIRY", "INBOUND_CALLBACK", "OUTBOUND_CANCELLATION"];
+
 export async function POST(request: Request) {
+  const ip = clientIp(request);
+  const perMinute = rateLimit(`turn:min:${ip}`, 30, 60_000);
+  if (!perMinute.ok) return tooManyRequests(perMinute.retryAfterSec);
+  const perHour = rateLimit(`turn:hour:${ip}`, 300, 60 * 60_000);
+  if (!perHour.ok) return tooManyRequests(perHour.retryAfterSec);
+
   try {
     const workspaceId =
       request.headers.get("x-workspace-id") || "melbourne-demo-session";
@@ -15,6 +24,20 @@ export async function POST(request: Request) {
       turns: TranscriptTurn[];
       agencyUtterance: string;
     };
+
+    if (
+      !Array.isArray(body.turns) ||
+      body.turns.length > 40 ||
+      typeof body.agencyUtterance !== "string" ||
+      body.agencyUtterance.length > 800 ||
+      !CALL_MODES.includes(body.callMode)
+    ) {
+      return NextResponse.json({ error: "Invalid request" }, { status: 400 });
+    }
+    body.turns = body.turns.map((t) => ({
+      ...t,
+      text: String(t.text ?? "").slice(0, 800),
+    }));
 
     const state = await loadWorkspace(workspaceId);
     const fullCatalog = [...state.customListings, ...MELBOURNE_CATALOG];

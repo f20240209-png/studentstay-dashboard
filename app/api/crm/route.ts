@@ -4,6 +4,7 @@ import type {
   CrmPartnerTier,
   CrmPipelineStage,
 } from "@/lib/crm-types";
+import { guardAdminApi } from "@/lib/admin-auth";
 import {
   getCrmDashboardSnapshot,
   seedShowcaseCrmLeads,
@@ -12,7 +13,9 @@ import {
   upsertCrmPartnerRecord,
 } from "@/lib/supabase-crm";
 
-export async function GET() {
+export async function GET(request: Request) {
+  const denied = await guardAdminApi(request);
+  if (denied) return denied;
   try {
     const snapshot = await getCrmDashboardSnapshot();
     return NextResponse.json(snapshot, {
@@ -27,6 +30,8 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
+  const denied = await guardAdminApi(request);
+  if (denied) return denied;
   try {
     const body = (await request.json()) as {
       action: string;
