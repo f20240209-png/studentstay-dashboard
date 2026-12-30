@@ -93,21 +93,136 @@ export function workspaceHasMeaningfulActivity(state: WorkspaceState): boolean {
   );
 }
 
+export async function appendAuditLog(params: {
+  actorType: "admin" | "student" | "system";
+  actorId: string;
+  action: string;
+  entityType: string;
+  entityId: string;
+  metadata?: Record<string, unknown>;
+}): Promise<void> {
+  try {
+    const supa = createSupabaseCrmClient();
+    if (!supa) return;
+    await supa.from("audit_log").insert({
+      actor_type: params.actorType,
+      actor_id: params.actorId.slice(0, 120),
+      action: params.action.slice(0, 100),
+      entity_type: params.entityType.slice(0, 60),
+      entity_id: params.entityId.slice(0, 160),
+      metadata: params.metadata ?? {},
+    });
+  } catch {
+    // Non-blocking audit write
+  }
+}
+
 export async function loadWorkspaceFromSupabase(
   workspaceId: string
 ): Promise<WorkspaceState | null> {
   const supa = createSupabaseCrmClient(workspaceId);
   if (!supa) return null;
 
-  const { data, error } = await supa
-    .from("crm_leads")
-    .select("workspace_state")
-    .eq("workspace_id", workspaceId)
-    .maybeSingle();
+  const [leadRes, prefsRes, messagesRes, enquiriesRes] = await Promise.all([
+    supa
+      .from("crm_leads")
+      .select("workspace_state")
+      .eq("workspace_id", workspaceId)
+      .maybeSingle(),
+    supa
+      .from("student_preferences")
+      .select("*")
+      .eq("workspace_id", workspaceId)
+      .maybeSingle(),
+    supa
+      .from("agent_messages")
+      .select("id, role, content, executed_actions, referenced_property_ids, created_at")
+      .eq("workspace_id", workspaceId)
+      .order("created_at", { ascending: true })
+      .limit(100),
+    supa
+      .from("crm_enquiries")
+      .select("property_id, pipeline_stage, verified_weekly_rent, verified_total_weekly_cost, bills_included, cancellation_note")
+      .eq("workspace_id", workspaceId),
+  ]);
 
-  if (error || !data?.workspace_state) return null;
-  const ws = data.workspace_state as WorkspaceState;
+  if (leadRes.error || !leadRes.data?.workspace_state) return null;
+  const ws = leadRes.data.workspace_state as WorkspaceState;
   if (!ws || typeof ws !== "object" || !ws.workspaceId) return null;
+
+  // Hydrate normalized student_preferences if present
+  if (prefsRes.data) {
+    const p = prefsRes.data as Record<string, unknown>;
+    ws.preferences = {
+      ...ws.preferences,
+      searchMode: (p.search_mode as "solo" | "group") || ws.preferences.searchMode,
+      groupSize: Number(p.group_size ?? ws.preferences.groupSize),
+      searchScope:
+        (p.search_scope as "selected-suburbs" | "all-melbourne") ||
+        ws.preferences.searchScope,
+      campus: (p.campus as WorkspaceState["preferences"]["campus"]) || ws.preferences.campus,
+      preferredSuburbs: Array.isArray(p.preferred_suburbs)
+        ? (p.preferred_suburbs as string[])
+        : ws.preferences.preferredSuburbs,
+      maxWeeklyBudget: Number(p.max_weekly_budget ?? ws.preferences.maxWeeklyBudget),
+      preferredMoveIn: String(p.preferred_move_in ?? ws.preferences.preferredMoveIn),
+      latestMoveIn: String(p.latest_move_in ?? ws.preferences.latestMoveIn),
+      minLeaseWeeks: Number(p.min_lease_weeks ?? ws.preferences.minLeaseWeeks),
+      maxLeaseWeeks: Number(p.max_lease_weeks ?? ws.preferences.maxLeaseWeeks),
+      roomType: (p.room_type as WorkspaceState["preferences"]["roomType"]) || ws.preferences.roomType,
+      privateBathroom:
+        (p.private_bathroom as WorkspaceState["preferences"]["privateBathroom"]) ||
+        ws.preferences.privateBathroom,
+      furnished: Boolean(p.furnished ?? ws.preferences.furnished),
+      billsIncluded:
+        (p.bills_included as WorkspaceState["preferences"]["billsIncluded"]) ||
+        ws.preferences.billsIncluded,
+      weights: {
+        budget: Number(p.weight_budget ?? ws.preferences.weights.budget),
+        location: Number(p.weight_location ?? ws.preferences.weights.location),
+        bills: Number(p.weight_bills ?? ws.preferences.weights.bills),
+        roomAndBath: Number(
+          p.weight_room_and_bath ?? ws.preferences.weights.roomAndBath
+        ),
+        lease: Number(p.weight_lease ?? ws.preferences.weights.lease),
+      },
+    };
+  }
+
+  // Hydrate normalized agent_messages if present
+  if (Array.isArray(messagesRes.data) && messagesRes.data.length > 0) {
+    ws.chatHistory = messagesRes.data.map((m) => ({
+      id: String(m.id),
+      role: m.role as "user" | "assistant",
+      text: String(m.content),
+      createdAt: String(m.created_at),
+      executedActions: Array.isArray(m.executed_actions)
+        ? (m.executed_actions as string[])
+        : undefined,
+      referencedPropertyIds: Array.isArray(m.referenced_property_ids)
+        ? (m.referenced_property_ids as string[])
+        : undefined,
+    }));
+  }
+
+  // Merge concurrent row-level enquiry updates safely onto propertyStates
+  if (Array.isArray(enquiriesRes.data)) {
+    for (const row of enquiriesRes.data) {
+      const propId = String(row.property_id);
+      const existing = ws.propertyStates[propId];
+      if (!existing) continue;
+      if (row.verified_weekly_rent != null) {
+        existing.verifiedWeeklyRent = Number(row.verified_weekly_rent);
+      }
+      if (row.verified_total_weekly_cost != null) {
+        existing.verifiedTotalWeeklyCost = Number(row.verified_total_weekly_cost);
+      }
+      if (row.cancellation_note) {
+        existing.cancellationNote = String(row.cancellation_note);
+      }
+    }
+  }
+
   return ws;
 }
 
@@ -194,6 +309,50 @@ export async function syncWorkspaceToSupabaseCrm(
     return false;
   }
 
+  // Sync normalized student_preferences row
+  await supa.from("student_preferences").upsert(
+    {
+      workspace_id: state.workspaceId,
+      user_id: resolvedUserId,
+      search_mode: state.preferences.searchMode || "solo",
+      group_size: state.preferences.groupSize || 1,
+      search_scope: state.preferences.searchScope || "all-melbourne",
+      campus: state.preferences.campus,
+      preferred_suburbs: state.preferences.preferredSuburbs ?? [],
+      max_weekly_budget: state.preferences.maxWeeklyBudget,
+      preferred_move_in: state.preferences.preferredMoveIn || "",
+      latest_move_in: state.preferences.latestMoveIn || "",
+      min_lease_weeks: state.preferences.minLeaseWeeks,
+      max_lease_weeks: state.preferences.maxLeaseWeeks,
+      room_type: state.preferences.roomType || "Any",
+      private_bathroom: state.preferences.privateBathroom || "Preferred",
+      furnished: Boolean(state.preferences.furnished),
+      bills_included: state.preferences.billsIncluded || "Preferred",
+      weight_budget: state.preferences.weights.budget,
+      weight_location: state.preferences.weights.location,
+      weight_bills: state.preferences.weights.bills,
+      weight_room_and_bath: state.preferences.weights.roomAndBath,
+      weight_lease: state.preferences.weights.lease,
+      updated_at: now,
+    },
+    { onConflict: "workspace_id" }
+  );
+
+  // Sync normalized agent_messages rows (latest 60)
+  if (state.chatHistory.length > 0) {
+    const msgRows = state.chatHistory.slice(-60).map((m) => ({
+      id: `${state.workspaceId}::${m.id}`,
+      workspace_id: state.workspaceId,
+      user_id: resolvedUserId,
+      role: m.role,
+      content: m.text.slice(0, 8000),
+      executed_actions: m.executedActions ?? [],
+      referenced_property_ids: m.referencedPropertyIds ?? [],
+      created_at: m.createdAt || now,
+    }));
+    await supa.from("agent_messages").upsert(msgRows, { onConflict: "id" });
+  }
+
   // Sync property enquiries & voice calls
   if (runtimeEntries.length > 0) {
     const { data: existingEnquiries } = await supa
@@ -234,6 +393,7 @@ export async function syncWorkspaceToSupabaseCrm(
       enquiryRows.push({
         id: enquiryId,
         workspace_id: state.workspaceId,
+        user_id: resolvedUserId,
         partner_id: partnerId,
         property_id: listing.id,
         property_title: listing.title,
@@ -266,6 +426,7 @@ export async function syncWorkspaceToSupabaseCrm(
         callRows.push({
           id: callId,
           workspace_id: state.workspaceId,
+          user_id: resolvedUserId,
           enquiry_id: enquiryId,
           property_id: listing.id,
           property_title: listing.title,
@@ -302,6 +463,7 @@ export async function syncWorkspaceToSupabaseCrm(
   const activities = state.activityLog.slice(0, 25).map((ev) => ({
     id: `${state.workspaceId}::${ev.id}`,
     workspace_id: state.workspaceId,
+    user_id: resolvedUserId,
     event_type: ev.type,
     title: ev.title,
     details: ev.details,
@@ -838,6 +1000,18 @@ export async function updateCrmEnquiryDeal(params: {
       })
       .eq("workspace_id", updated.workspace_id);
   }
+
+  await appendAuditLog({
+    actorType: "admin",
+    actorId: "crm-admin",
+    action: "crm_enquiry.updated",
+    entityType: "crm_enquiry",
+    entityId: params.enquiryId,
+    metadata: {
+      pipelineStage: params.pipelineStage ?? null,
+      notesUpdated: params.crmDealNotes !== undefined,
+    },
+  });
 }
 
 export async function updateCrmLeadRecord(params: {
@@ -862,6 +1036,18 @@ export async function updateCrmLeadRecord(params: {
     .from("crm_leads")
     .update(patch)
     .eq("workspace_id", params.workspaceId);
+
+  await appendAuditLog({
+    actorType: "admin",
+    actorId: "crm-admin",
+    action: "crm_lead.updated",
+    entityType: "crm_lead",
+    entityId: params.workspaceId,
+    metadata: {
+      leadStage: params.leadStage ?? null,
+      notesUpdated: params.crmNotes !== undefined,
+    },
+  });
 }
 
 export async function upsertCrmPartnerRecord(params: {
@@ -908,4 +1094,16 @@ export async function upsertCrmPartnerRecord(params: {
     },
     { onConflict: "id" }
   );
+
+  await appendAuditLog({
+    actorType: "admin",
+    actorId: "crm-admin",
+    action: "crm_partner.upserted",
+    entityType: "crm_partner",
+    entityId: cleanId,
+    metadata: {
+      name: params.name.trim(),
+      estimatedCpaAud: Math.max(0, Number(params.estimatedCpaAud) || 0),
+    },
+  });
 }
