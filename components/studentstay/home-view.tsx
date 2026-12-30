@@ -24,6 +24,8 @@ import type { AppView } from "./persistent-navbar";
 
 type Props = {
   snapshot: WorkspaceSnapshot;
+  isSignedIn?: boolean;
+  onOpenAuthModal?: () => void;
   onNavigate: (view: AppView) => void;
   onSelectProperty: (propertyId: string) => void;
 };
@@ -67,6 +69,8 @@ const SAMPLE_CALL_SEGMENTS: {
 
 export default function HomeView({
   snapshot,
+  isSignedIn = false,
+  onOpenAuthModal,
   onNavigate,
   onSelectProperty,
 }: Props) {
@@ -252,10 +256,18 @@ export default function HomeView({
               <>
                 <button
                   type="button"
-                  onClick={() => onNavigate("onboarding")}
+                  onClick={() => {
+                    if (isSignedIn || !onOpenAuthModal) {
+                      onNavigate("onboarding");
+                    } else {
+                      onOpenAuthModal();
+                    }
+                  }}
                   className="inline-flex items-center gap-2 rounded-2xl bg-[#3D8B74] hover:bg-[#327662] px-6 py-3.5 text-sm sm:text-base font-extrabold text-white shadow-sm transition"
                 >
-                  Sign Up &amp; Claim My +61 3 AI Number
+                  {isSignedIn
+                    ? "Complete Your Profile & Claim AI Number"
+                    : "Sign Up with Google & Claim AI Number"}
                   <ArrowRight className="h-4 w-4" />
                 </button>
                 <button
@@ -353,7 +365,11 @@ export default function HomeView({
               title: "Tell Us Your Uni, Budget & Roommates",
               desc: "Searching solo or splitting a flat with 2–4 friends? Set your budget and priority weights once—we suggest the best Melbourne suburbs near campus, Coles & trams.",
               img: "https://images.unsplash.com/photo-1502672260266-1c1ef2d93688?auto=format&fit=crop&w=900&q=80",
-              actionLabel: isOnboarded ? "Update My Profile →" : "Start Free Sign Up →",
+              actionLabel: isOnboarded
+                ? "Update My Profile →"
+                : isSignedIn
+                  ? "Complete My Profile →"
+                  : "Sign Up & Create Profile →",
               target: "onboarding" as AppView,
             },
             {

@@ -188,31 +188,42 @@ export default function PersistentNavbar({
           ) : (
             <>
               {authUser && !authUser.isAnonymous ? (
-                <button
-                  type="button"
-                  onClick={onSignOut}
-                  title={`Signed in as ${authUser.email} — click to sign out`}
-                  className="hidden sm:inline-flex items-center gap-1.5 rounded-full bg-[#EAF4F0] border border-[#C3DFD5] hover:bg-[#DCEEE7] px-3 py-1.5 text-xs font-bold text-[#2A6856] transition"
-                >
-                  <span>{authUser.displayName}</span>
-                  <LogOut className="h-3 w-3" />
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={onSignOut}
+                    title={`Signed in as ${authUser.email} — click to sign out`}
+                    className="hidden sm:inline-flex items-center gap-1.5 rounded-full bg-[#EAF4F0] border border-[#C3DFD5] hover:bg-[#DCEEE7] px-3 py-1.5 text-xs font-bold text-[#2A6856] transition"
+                  >
+                    <span>{authUser.displayName}</span>
+                    <LogOut className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate("onboarding")}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-[#3D8B74] hover:bg-[#327662] px-4 sm:px-5 py-2 text-xs sm:text-[13px] font-extrabold text-white shadow-2xs transition"
+                  >
+                    Complete My Profile →
+                  </button>
+                </>
               ) : (
-                <button
-                  type="button"
-                  onClick={onOpenAuthModal}
-                  className="hidden sm:inline-flex items-center rounded-full bg-[#EFEFE7] hover:bg-[#E4E5DC] px-4 py-2 text-xs font-bold text-[#26322E] transition"
-                >
-                  Sign In
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={onOpenAuthModal}
+                    className="hidden sm:inline-flex items-center rounded-full bg-[#EFEFE7] hover:bg-[#E4E5DC] px-4 py-2 text-xs font-bold text-[#26322E] transition"
+                  >
+                    Sign In
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onOpenAuthModal}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-[#3D8B74] hover:bg-[#327662] px-4 sm:px-5 py-2 text-xs sm:text-[13px] font-extrabold text-white shadow-2xs transition"
+                  >
+                    Get Started Free →
+                  </button>
+                </>
               )}
-              <button
-                type="button"
-                onClick={() => onNavigate("onboarding")}
-                className="inline-flex items-center gap-1.5 rounded-full bg-[#3D8B74] hover:bg-[#327662] px-4 sm:px-5 py-2 text-xs sm:text-[13px] font-extrabold text-white shadow-2xs transition"
-              >
-                Sign Up — Get Free AI Number →
-              </button>
             </>
           )}
         </div>

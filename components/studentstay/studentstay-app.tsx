@@ -152,10 +152,8 @@ export default function StudentStayApp() {
             }
           }
 
-          if (window.location.search.includes("auth=signed-in")) {
-            setAuthNotice(
-              `Signed in as ${signedInUser.email || signedInUser.displayName} — your AI Voice Line and matches now sync across devices.`
-            );
+          const justSignedIn = window.location.search.includes("auth=signed-in");
+          if (justSignedIn) {
             window.history.replaceState({}, "", window.location.pathname);
           }
 
@@ -164,7 +162,21 @@ export default function StudentStayApp() {
             { cache: "no-store" }
           );
           if (wsRes.ok && active) {
-            setSnapshot((await wsRes.json()) as WorkspaceSnapshot);
+            const loaded = (await wsRes.json()) as WorkspaceSnapshot;
+            setSnapshot(loaded);
+            if (justSignedIn) {
+              if (!loaded.profile.onboarded) {
+                setActiveView("onboarding");
+                setAuthNotice(
+                  `Welcome, ${signedInUser.displayName || signedInUser.email}! Complete your 60-second housing profile below to claim your private +61 3 AI Voice Line.`
+                );
+              } else {
+                setActiveView("listings");
+                setAuthNotice(
+                  `Welcome back, ${signedInUser.displayName || signedInUser.email} — your saved AI Voice Line and matches are synced across devices.`
+                );
+              }
+            }
           }
         } else {
           setWorkspaceId(guestId);
@@ -405,6 +417,8 @@ export default function StudentStayApp() {
       {activeView === "home" && (
         <HomeView
           snapshot={snapshot}
+          isSignedIn={Boolean(authUser && !authUser.isAnonymous)}
+          onOpenAuthModal={() => setAuthModalOpen(true)}
           onNavigate={(view) => setActiveView(view)}
           onSelectProperty={(id) => setSelectedPropertyId(id)}
         />
@@ -424,7 +438,11 @@ export default function StudentStayApp() {
       {/* VIEW 3: SEPARATE SIGN UP / ONBOARDING PAGE (Catchphrase #4) */}
       {activeView === "onboarding" && (
         <OnboardingWizard
-          initialProfile={snapshot.profile}
+          initialProfile={{
+            ...snapshot.profile,
+            name: snapshot.profile.name || authUser?.displayName || "",
+            email: snapshot.profile.email || authUser?.email || "",
+          }}
           initialPreferences={snapshot.preferences}
           totalCatalogSize={snapshot.totalCatalogSize}
           busy={busy}
