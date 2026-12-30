@@ -8,6 +8,7 @@ import {
   passcodeMatches,
 } from "@/lib/admin-session";
 import { clientIp, rateLimit, tooManyRequests } from "@/lib/rate-limit";
+import { adminLoginSchema, parseJsonBody } from "@/lib/validation";
 
 const NO_STORE = { "Cache-Control": "no-store" };
 
@@ -30,22 +31,10 @@ export async function POST(request: Request) {
     );
   }
 
-  let submitted: unknown;
-  try {
-    const body = (await request.json()) as { passcode?: unknown };
-    submitted = body.passcode;
-  } catch {
-    return NextResponse.json(
-      { error: "Invalid request." },
-      { status: 400, headers: NO_STORE }
-    );
-  }
+  const parsed = await parseJsonBody(request, adminLoginSchema);
+  if (!parsed.ok) return parsed.response;
 
-  if (
-    typeof submitted !== "string" ||
-    submitted.length > 200 ||
-    !passcodeMatches(submitted, passcode)
-  ) {
+  if (!passcodeMatches(parsed.data.passcode, passcode)) {
     return NextResponse.json(
       { error: "Incorrect passcode." },
       { status: 401, headers: NO_STORE }

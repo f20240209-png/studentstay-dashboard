@@ -1,9 +1,4 @@
 import { NextResponse } from "next/server";
-import type {
-  CrmLeadStage,
-  CrmPartnerTier,
-  CrmPipelineStage,
-} from "@/lib/crm-types";
 import { guardAdminApi } from "@/lib/admin-auth";
 import {
   getCrmDashboardSnapshot,
@@ -12,6 +7,7 @@ import {
   updateCrmLeadRecord,
   upsertCrmPartnerRecord,
 } from "@/lib/supabase-crm";
+import { crmMutationSchema, parseJsonBody } from "@/lib/validation";
 
 export async function GET(request: Request) {
   const denied = await guardAdminApi(request);
@@ -33,33 +29,11 @@ export async function POST(request: Request) {
   const denied = await guardAdminApi(request);
   if (denied) return denied;
   try {
-    const body = (await request.json()) as {
-      action: string;
-      enquiryId?: string;
-      pipelineStage?: CrmPipelineStage;
-      crmDealNotes?: string;
-      workspaceId?: string;
-      leadStage?: CrmLeadStage;
-      assignedAdvisor?: string;
-      crmNotes?: string;
-      partner?: {
-        id: string;
-        name: string;
-        portalSource: string;
-        partnerTier: CrmPartnerTier;
-        commissionModel: string;
-        estimatedCpaAud: number;
-        integrationMode: string;
-        contactName?: string;
-        contactEmail?: string;
-        contactPhone?: string;
-        websiteUrl?: string;
-        notes?: string;
-        active?: boolean;
-      };
-    };
+    const parsed = await parseJsonBody(request, crmMutationSchema);
+    if (!parsed.ok) return parsed.response;
+    const body = parsed.data;
 
-    if (body.action === "update_enquiry" && body.enquiryId) {
+    if (body.action === "update_enquiry") {
       await updateCrmEnquiryDeal({
         enquiryId: body.enquiryId,
         pipelineStage: body.pipelineStage,
@@ -68,7 +42,7 @@ export async function POST(request: Request) {
       return NextResponse.json(await getCrmDashboardSnapshot());
     }
 
-    if (body.action === "update_lead" && body.workspaceId) {
+    if (body.action === "update_lead") {
       await updateCrmLeadRecord({
         workspaceId: body.workspaceId,
         leadStage: body.leadStage,
@@ -78,8 +52,12 @@ export async function POST(request: Request) {
       return NextResponse.json(await getCrmDashboardSnapshot());
     }
 
-    if (body.action === "upsert_partner" && body.partner?.name) {
-      await upsertCrmPartnerRecord(body.partner);
+    if (body.action === "upsert_partner") {
+      await upsertCrmPartnerRecord({
+        ...body.partner,
+        portalSource: body.partner.portalSource ?? "",
+        integrationMode: body.partner.integrationMode ?? "",
+      });
       return NextResponse.json(await getCrmDashboardSnapshot());
     }
 

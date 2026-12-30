@@ -2,6 +2,7 @@ import { GoogleGenAI } from "@google/genai";
 import { NextResponse } from "next/server";
 import { resolveGeminiApiKey } from "@/lib/env";
 import { clientIp, rateLimit, tooManyRequests } from "@/lib/rate-limit";
+import { parseJsonBody, ttsRequestSchema } from "@/lib/validation";
 
 const TTS_MEMORY_CACHE = (
   globalThis as unknown as { __homeyTtsCache?: Map<string, Uint8Array> }
@@ -19,15 +20,10 @@ export async function POST(request: Request) {
   if (!perHour.ok) return tooManyRequests(perHour.retryAfterSec);
 
   try {
-    const body = (await request.json()) as {
-      text?: string;
-      speakerRole?: "AI_AGENT" | "AGENCY";
-    };
-
-    const text = (body.text ?? "").trim().slice(0, 1200);
-    if (!text) {
-      return NextResponse.json({ error: "Missing text" }, { status: 400 });
-    }
+    const parsed = await parseJsonBody(request, ttsRequestSchema);
+    if (!parsed.ok) return parsed.response;
+    const { text, speakerRole } = parsed.data;
+    const body = { text, speakerRole };
 
     const apiKey = resolveGeminiApiKey();
     if (!apiKey) {

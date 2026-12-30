@@ -2,6 +2,11 @@ import { NextResponse } from "next/server";
 import { runMasterAgentCommand } from "@/lib/master-agent";
 import { clientIp, rateLimit, tooManyRequests } from "@/lib/rate-limit";
 import { buildSnapshot, loadWorkspace, saveWorkspace } from "@/lib/store";
+import {
+  agentCommandSchema,
+  parseJsonBody,
+  sanitizeWorkspaceId,
+} from "@/lib/validation";
 
 export async function POST(request: Request) {
   const ip = clientIp(request);
@@ -11,17 +16,12 @@ export async function POST(request: Request) {
   if (!perHour.ok) return tooManyRequests(perHour.retryAfterSec);
 
   try {
-    const workspaceId =
-      request.headers.get("x-workspace-id") || "melbourne-demo-session";
-    const body = (await request.json()) as { message?: string };
-    const text = typeof body.message === "string" ? body.message.trim().slice(0, 1000) : undefined;
-
-    if (!text) {
-      return NextResponse.json(
-        { error: "Enter a command for your Master Agent." },
-        { status: 400 }
-      );
-    }
+    const workspaceId = sanitizeWorkspaceId(
+      request.headers.get("x-workspace-id")
+    );
+    const parsed = await parseJsonBody(request, agentCommandSchema);
+    if (!parsed.ok) return parsed.response;
+    const text = parsed.data.message;
 
     const state = await loadWorkspace(workspaceId);
     const userMsgId = crypto.randomUUID();

@@ -4,9 +4,11 @@ import { resolveGeminiApiKey } from "@/lib/env";
 import { MELBOURNE_CATALOG } from "@/lib/melbourne-catalog";
 import { clientIp, rateLimit, tooManyRequests } from "@/lib/rate-limit";
 import { loadWorkspace } from "@/lib/store";
-import type { TranscriptTurn } from "@/lib/types";
-
-const CALL_MODES = ["OUTBOUND_ENQUIRY", "INBOUND_CALLBACK", "OUTBOUND_CANCELLATION"];
+import {
+  parseJsonBody,
+  sanitizeWorkspaceId,
+  voiceTurnSchema,
+} from "@/lib/validation";
 
 export async function POST(request: Request) {
   const ip = clientIp(request);
@@ -16,28 +18,12 @@ export async function POST(request: Request) {
   if (!perHour.ok) return tooManyRequests(perHour.retryAfterSec);
 
   try {
-    const workspaceId =
-      request.headers.get("x-workspace-id") || "melbourne-demo-session";
-    const body = (await request.json()) as {
-      propertyId: string;
-      callMode: "OUTBOUND_ENQUIRY" | "INBOUND_CALLBACK" | "OUTBOUND_CANCELLATION";
-      turns: TranscriptTurn[];
-      agencyUtterance: string;
-    };
-
-    if (
-      !Array.isArray(body.turns) ||
-      body.turns.length > 40 ||
-      typeof body.agencyUtterance !== "string" ||
-      body.agencyUtterance.length > 800 ||
-      !CALL_MODES.includes(body.callMode)
-    ) {
-      return NextResponse.json({ error: "Invalid request" }, { status: 400 });
-    }
-    body.turns = body.turns.map((t) => ({
-      ...t,
-      text: String(t.text ?? "").slice(0, 800),
-    }));
+    const workspaceId = sanitizeWorkspaceId(
+      request.headers.get("x-workspace-id")
+    );
+    const parsed = await parseJsonBody(request, voiceTurnSchema);
+    if (!parsed.ok) return parsed.response;
+    const body = parsed.data;
 
     const state = await loadWorkspace(workspaceId);
     const fullCatalog = [...state.customListings, ...MELBOURNE_CATALOG];

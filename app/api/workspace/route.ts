@@ -11,22 +11,38 @@ import {
   MELBOURNE_CAMPUSES,
   type CampusId,
   type CatalogListing,
-  type PortalSource,
   type PreferenceWeights,
-  type SearchPreferences,
-  type StudentGender,
 } from "@/lib/types";
+import {
+  parseJsonBody,
+  sanitizeWorkspaceId,
+  workspaceActionSchema,
+} from "@/lib/validation";
 import {
   runSimulatedCancellationCall,
   runSimulatedEnquiryCall,
 } from "@/lib/voice-simulator";
 
+function mergeWeights(
+  base: PreferenceWeights,
+  ...partials: Array<Partial<PreferenceWeights> | undefined>
+): PreferenceWeights {
+  const next: PreferenceWeights = { ...base };
+  for (const p of partials) {
+    if (!p) continue;
+    if (typeof p.budget === "number") next.budget = p.budget;
+    if (typeof p.location === "number") next.location = p.location;
+    if (typeof p.bills === "number") next.bills = p.bills;
+    if (typeof p.roomAndBath === "number") next.roomAndBath = p.roomAndBath;
+    if (typeof p.lease === "number") next.lease = p.lease;
+  }
+  return next;
+}
+
 function getWorkspaceId(request: Request): string {
   const url = new URL(request.url);
-  return (
-    request.headers.get("x-workspace-id") ||
-    url.searchParams.get("workspaceId") ||
-    "melbourne-demo-session"
+  return sanitizeWorkspaceId(
+    request.headers.get("x-workspace-id") || url.searchParams.get("workspaceId")
   );
 }
 
@@ -45,36 +61,9 @@ export async function POST(request: Request) {
   if (!limit.ok) return tooManyRequests(limit.retryAfterSec);
   try {
     const workspaceId = getWorkspaceId(request);
-    const body = (await request.json()) as {
-      action: string;
-      profile?: {
-        name: string;
-        gender?: StudentGender;
-        age?: number | null;
-        email: string;
-        personalPhone: string;
-        locationGuideSeen?: boolean;
-      };
-      preferences?: Partial<SearchPreferences>;
-      weights?: Partial<PreferenceWeights>;
-      propertyIds?: string[];
-      customListing?: {
-        title: string;
-        suburb: string;
-        weeklyRent: number;
-        bedrooms?: number;
-        isEntireProperty?: boolean;
-        sourcePortal: PortalSource;
-        agencyName: string;
-        agencyPhone: string;
-        roomType:
-          | "Private bedroom"
-          | "Studio"
-          | "Shared bedroom"
-          | "Entire apartment / flat";
-        billsIncluded: "TRUE" | "FALSE" | "UNKNOWN";
-      };
-    };
+    const parsed = await parseJsonBody(request, workspaceActionSchema);
+    if (!parsed.ok) return parsed.response;
+    const body = parsed.data;
 
     if (body.action === "reset") {
       const fresh = createDefaultWorkspace(workspaceId);
@@ -100,11 +89,11 @@ export async function POST(request: Request) {
           searchScope:
             body.preferences.searchScope ??
             (nextSuburbs && nextSuburbs.length > 0 ? "selected-suburbs" : "all-melbourne"),
-          weights: {
-            ...state.preferences.weights,
-            ...(body.preferences.weights ?? {}),
-            ...(body.weights ?? {}),
-          },
+          weights: mergeWeights(
+            state.preferences.weights,
+            body.preferences.weights,
+            body.weights
+          ),
         };
       }
       state.profile.onboarded = true;
@@ -141,6 +130,10 @@ export async function POST(request: Request) {
         state.preferences = {
           ...state.preferences,
           ...body.preferences,
+          weights: mergeWeights(
+            state.preferences.weights,
+            body.preferences.weights
+          ),
         };
       }
       state.profile.locationGuideSeen = true;
@@ -153,17 +146,17 @@ export async function POST(request: Request) {
         state.preferences = {
           ...state.preferences,
           ...body.preferences,
-          weights: {
-            ...state.preferences.weights,
-            ...(body.preferences.weights ?? {}),
-            ...(body.weights ?? {}),
-          },
+          weights: mergeWeights(
+            state.preferences.weights,
+            body.preferences.weights,
+            body.weights
+          ),
         };
       } else if (body.weights) {
-        state.preferences.weights = {
-          ...state.preferences.weights,
-          ...body.weights,
-        };
+        state.preferences.weights = mergeWeights(
+          state.preferences.weights,
+          body.weights
+        );
       }
       state.activityLog.unshift({
         id: crypto.randomUUID(),

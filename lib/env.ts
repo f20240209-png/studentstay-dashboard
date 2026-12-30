@@ -70,3 +70,43 @@ export function resolveSupabaseConfig(): ResolvedSupabaseConfig | null {
     usingSecretKey: Boolean(secretKey),
   };
 }
+
+export type EnvironmentHealth = {
+  region: string;
+  supabaseConfigured: boolean;
+  crmServerTokenConfigured: boolean;
+  geminiConfigured: boolean;
+  adminPasscodeConfigured: boolean;
+  warnings: string[];
+};
+
+/**
+ * Validates server environment configuration without exposing any secret values.
+ */
+export function getEnvironmentHealth(): EnvironmentHealth {
+  const supa = resolveSupabaseConfig();
+  const gemini = resolveGeminiApiKey();
+  const rawAdmin =
+    process.env.HOMIVO_ADMIN_PASSCODE?.trim() ||
+    readEnvLocalKey("HOMIVO_ADMIN_PASSCODE");
+  const adminOk = Boolean(rawAdmin && rawAdmin.length >= 12);
+  const warnings: string[] = [];
+
+  if (!supa) warnings.push("Supabase URL or publishable key is missing.");
+  if (supa && !supa.serverToken && !supa.usingSecretKey) {
+    warnings.push("CRM server token or Supabase secret key is not set.");
+  }
+  if (!gemini) warnings.push("GEMINI_API_KEY is not set (using built-in engine).");
+  if (!adminOk) {
+    warnings.push("HOMIVO_ADMIN_PASSCODE missing or <12 chars (admin fails closed).");
+  }
+
+  return {
+    region: process.env.VERCEL_REGION || "local",
+    supabaseConfigured: Boolean(supa),
+    crmServerTokenConfigured: Boolean(supa?.serverToken || supa?.usingSecretKey),
+    geminiConfigured: Boolean(gemini),
+    adminPasscodeConfigured: adminOk,
+    warnings,
+  };
+}
