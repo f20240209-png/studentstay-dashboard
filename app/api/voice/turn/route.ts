@@ -4,6 +4,7 @@ import { resolveGeminiApiKey } from "@/lib/env";
 import { MELBOURNE_CATALOG } from "@/lib/melbourne-catalog";
 import { clientIp, rateLimit, tooManyRequests } from "@/lib/rate-limit";
 import { loadWorkspace } from "@/lib/store";
+import { getAuthenticatedUser } from "@/lib/supabase/server";
 import {
   parseJsonBody,
   sanitizeWorkspaceId,
@@ -18,14 +19,15 @@ export async function POST(request: Request) {
   if (!perHour.ok) return tooManyRequests(perHour.retryAfterSec);
 
   try {
-    const workspaceId = sanitizeWorkspaceId(
-      request.headers.get("x-workspace-id")
-    );
+    const authUser = await getAuthenticatedUser();
+    const workspaceId = authUser
+      ? authUser.defaultWorkspaceId
+      : sanitizeWorkspaceId(request.headers.get("x-workspace-id"));
     const parsed = await parseJsonBody(request, voiceTurnSchema);
     if (!parsed.ok) return parsed.response;
     const body = parsed.data;
 
-    const state = await loadWorkspace(workspaceId);
+    const state = await loadWorkspace(workspaceId, authUser?.id);
     const fullCatalog = [...state.customListings, ...MELBOURNE_CATALOG];
     const listing =
       fullCatalog.find((c) => c.id === body.propertyId) ?? fullCatalog[0];

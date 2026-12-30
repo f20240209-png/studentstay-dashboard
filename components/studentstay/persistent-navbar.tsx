@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Building2, Share2, Sliders, UserCheck } from "lucide-react";
+import { Building2, LogIn, LogOut, Share2, Sliders, UserCheck } from "lucide-react";
 import { MELBOURNE_CAMPUSES, type WorkspaceSnapshot } from "@/lib/types";
 import HomeyLogo from "./homey-logo";
 
@@ -13,6 +13,13 @@ export type AppView =
   | "shortlist"
   | "onboarding";
 
+export type NavbarAuthUser = {
+  id: string;
+  email: string;
+  displayName: string;
+  isAnonymous: boolean;
+};
+
 type Props = {
   activeView: AppView;
   onNavigate: (view: AppView) => void;
@@ -20,6 +27,9 @@ type Props = {
   matchesCount: number;
   shortlistAndReportsCount: number;
   onOpenShareModal: () => void;
+  authUser?: NavbarAuthUser | null;
+  onOpenAuthModal: () => void;
+  onSignOut: () => void;
 };
 
 export default function PersistentNavbar({
@@ -29,6 +39,9 @@ export default function PersistentNavbar({
   matchesCount,
   shortlistAndReportsCount,
   onOpenShareModal,
+  authUser,
+  onOpenAuthModal,
+  onSignOut,
 }: Props) {
   const isOnboarded = snapshot.profile.onboarded;
   const firstName = snapshot.profile.name.trim().split(" ")[0] || "Student";
@@ -134,7 +147,11 @@ export default function PersistentNavbar({
               <button
                 type="button"
                 onClick={() => onNavigate("onboarding")}
-                title="Edit your profile, budget, or priority weights"
+                title={
+                  authUser && !authUser.isAnonymous
+                    ? `Signed in as ${authUser.email} — edit profile or priority weights`
+                    : "Edit your profile, budget, or priority weights"
+                }
                 className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold transition ${
                   activeView === "onboarding"
                     ? "bg-[#3D8B74] border-[#3D8B74] text-white"
@@ -146,16 +163,50 @@ export default function PersistentNavbar({
                 <span className="hidden 2xl:inline">· {campusShort}</span>
                 <Sliders className="h-3 w-3 opacity-70" />
               </button>
+
+              {authUser && !authUser.isAnonymous ? (
+                <button
+                  type="button"
+                  onClick={onSignOut}
+                  title={`Sign out (${authUser.email})`}
+                  className="inline-flex items-center gap-1 rounded-full border border-[#DCDCD0] bg-white hover:bg-[#EFEFE7] px-2.5 py-1.5 text-xs font-bold text-[#576660] transition"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  <span className="hidden 2xl:inline">Sign Out</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onOpenAuthModal}
+                  title="Sign in to sync your AI line & matches across devices"
+                  className="inline-flex items-center gap-1 rounded-full border border-[#C3DFD5] bg-[#EAF4F0] hover:bg-[#DCEEE7] px-2.5 py-1.5 text-xs font-bold text-[#2A6856] transition"
+                >
+                  <LogIn className="h-3.5 w-3.5" />
+                  <span className="hidden xl:inline">Save</span>
+                </button>
+              )}
             </>
           ) : (
             <>
-              <button
-                type="button"
-                onClick={() => onNavigate("onboarding")}
-                className="hidden sm:inline-flex items-center rounded-full bg-[#EFEFE7] hover:bg-[#E4E5DC] px-4 py-2 text-xs font-bold text-[#26322E] transition"
-              >
-                Sign In
-              </button>
+              {authUser && !authUser.isAnonymous ? (
+                <button
+                  type="button"
+                  onClick={onSignOut}
+                  title={`Signed in as ${authUser.email} — click to sign out`}
+                  className="hidden sm:inline-flex items-center gap-1.5 rounded-full bg-[#EAF4F0] border border-[#C3DFD5] hover:bg-[#DCEEE7] px-3 py-1.5 text-xs font-bold text-[#2A6856] transition"
+                >
+                  <span>{authUser.displayName}</span>
+                  <LogOut className="h-3 w-3" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onOpenAuthModal}
+                  className="hidden sm:inline-flex items-center rounded-full bg-[#EFEFE7] hover:bg-[#E4E5DC] px-4 py-2 text-xs font-bold text-[#26322E] transition"
+                >
+                  Sign In
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => onNavigate("onboarding")}

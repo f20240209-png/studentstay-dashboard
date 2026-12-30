@@ -7,6 +7,7 @@ import {
   loadWorkspace,
   saveWorkspace,
 } from "@/lib/store";
+import { getAuthenticatedUser } from "@/lib/supabase/server";
 import {
   MELBOURNE_CAMPUSES,
   type CampusId,
@@ -39,20 +40,34 @@ function mergeWeights(
   return next;
 }
 
-function getWorkspaceId(request: Request): string {
+async function resolveWorkspaceContext(request: Request): Promise<{
+  workspaceId: string;
+  userId?: string;
+  userEmail?: string;
+}> {
+  const authUser = await getAuthenticatedUser();
+  if (authUser) {
+    return {
+      workspaceId: authUser.defaultWorkspaceId,
+      userId: authUser.id,
+      userEmail: authUser.email,
+    };
+  }
   const url = new URL(request.url);
-  return sanitizeWorkspaceId(
-    request.headers.get("x-workspace-id") || url.searchParams.get("workspaceId")
-  );
+  return {
+    workspaceId: sanitizeWorkspaceId(
+      request.headers.get("x-workspace-id") || url.searchParams.get("workspaceId")
+    ),
+  };
 }
 
 export async function GET(request: Request) {
   const limit = rateLimit(`ws:get:${clientIp(request)}`, 120, 60_000);
   if (!limit.ok) return tooManyRequests(limit.retryAfterSec);
-  const workspaceId = getWorkspaceId(request);
-  const state = await loadWorkspace(workspaceId);
+  const { workspaceId, userId } = await resolveWorkspaceContext(request);
+  const state = await loadWorkspace(workspaceId, userId);
   return NextResponse.json(buildSnapshot(state), {
-    headers: { "Cache-Control": "no-store" },
+    headers: { "Cache-Control": "private, no-store" },
   });
 }
 
@@ -60,18 +75,20 @@ export async function POST(request: Request) {
   const limit = rateLimit(`ws:post:${clientIp(request)}`, 60, 60_000);
   if (!limit.ok) return tooManyRequests(limit.retryAfterSec);
   try {
-    const workspaceId = getWorkspaceId(request);
+    const { workspaceId, userId, userEmail } =
+      await resolveWorkspaceContext(request);
     const parsed = await parseJsonBody(request, workspaceActionSchema);
     if (!parsed.ok) return parsed.response;
     const body = parsed.data;
 
     if (body.action === "reset") {
       const fresh = createDefaultWorkspace(workspaceId);
-      await saveWorkspace(fresh);
+      if (userEmail) fresh.profile.email = userEmail;
+      await saveWorkspace(fresh, userId);
       return NextResponse.json(buildSnapshot(fresh));
     }
 
-    const state = await loadWorkspace(workspaceId);
+    const state = await loadWorkspace(workspaceId, userId);
 
     if (body.action === "complete_onboarding") {
       if (body.profile) {
@@ -121,7 +138,7 @@ export async function POST(request: Request) {
         });
       }
 
-      await saveWorkspace(state);
+      await saveWorkspace(state, userId);
       return NextResponse.json(buildSnapshot(state));
     }
 
@@ -137,7 +154,7 @@ export async function POST(request: Request) {
         };
       }
       state.profile.locationGuideSeen = true;
-      await saveWorkspace(state);
+      await saveWorkspace(state, userId);
       return NextResponse.json(buildSnapshot(state));
     }
 
@@ -165,7 +182,7 @@ export async function POST(request: Request) {
         title: "Updated Search Preferences & Priority Weights",
         details: `Max $${state.preferences.maxWeeklyBudget}/wk · Re-scored ${MELBOURNE_CATALOG.length + state.customListings.length} Melbourne listings.`,
       });
-      await saveWorkspace(state);
+      await saveWorkspace(state, userId);
       return NextResponse.json(buildSnapshot(state));
     }
 
@@ -191,7 +208,7 @@ export async function POST(request: Request) {
           };
         }
       }
-      await saveWorkspace(state);
+      await saveWorkspace(state, userId);
       return NextResponse.json(buildSnapshot(state));
     }
 
@@ -213,7 +230,7 @@ export async function POST(request: Request) {
         title: `AI Voice Agent Inquired on ${body.propertyIds.length} Property(s)`,
         details: `Used ${state.profile.aiAgentPhone} to gather verified rent, bills, bond, and availability reports.`,
       });
-      await saveWorkspace(state);
+      await saveWorkspace(state, userId);
       return NextResponse.json(buildSnapshot(state));
     }
 
@@ -235,7 +252,7 @@ export async function POST(request: Request) {
         title: `AI Agent Politely Cancelled ${body.propertyIds.length} Enquiry(s)`,
         details: "Outbound cancellation calls completed; follow-up agency calls stopped.",
       });
-      await saveWorkspace(state);
+      await saveWorkspace(state, userId);
       return NextResponse.json(buildSnapshot(state));
     }
 
@@ -297,7 +314,7 @@ export async function POST(request: Request) {
         state.profile,
         state.preferences
       );
-      await saveWorkspace(state);
+      await saveWorkspace(state, userId);
       return NextResponse.json(buildSnapshot(state));
     }
 

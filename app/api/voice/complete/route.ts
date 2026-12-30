@@ -3,6 +3,7 @@ import { MELBOURNE_CATALOG } from "@/lib/melbourne-catalog";
 import { clientIp, rateLimit, tooManyRequests } from "@/lib/rate-limit";
 import { formatAud } from "@/lib/scoring";
 import { buildSnapshot, loadWorkspace, saveWorkspace } from "@/lib/store";
+import { getAuthenticatedUser } from "@/lib/supabase/server";
 import {
   parseJsonBody,
   sanitizeWorkspaceId,
@@ -18,14 +19,15 @@ export async function POST(request: Request) {
   if (!limit.ok) return tooManyRequests(limit.retryAfterSec);
 
   try {
-    const workspaceId = sanitizeWorkspaceId(
-      request.headers.get("x-workspace-id")
-    );
+    const authUser = await getAuthenticatedUser();
+    const workspaceId = authUser
+      ? authUser.defaultWorkspaceId
+      : sanitizeWorkspaceId(request.headers.get("x-workspace-id"));
     const parsed = await parseJsonBody(request, voiceCompleteSchema);
     if (!parsed.ok) return parsed.response;
     const body = parsed.data;
 
-    const state = await loadWorkspace(workspaceId);
+    const state = await loadWorkspace(workspaceId, authUser?.id);
     const fullCatalog = [...state.customListings, ...MELBOURNE_CATALOG];
     const listing = fullCatalog.find((c) => c.id === body.propertyId);
     if (!listing) {
@@ -47,7 +49,7 @@ export async function POST(request: Request) {
         details: `Politely declined ${listing.referenceCode} with ${listing.agencyName}.`,
         propertyId: listing.id,
       });
-      await saveWorkspace(state);
+      await saveWorkspace(state, authUser?.id);
       return NextResponse.json(buildSnapshot(state));
     }
 

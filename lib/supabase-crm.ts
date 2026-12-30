@@ -113,7 +113,12 @@ export async function loadWorkspaceFromSupabase(
 
 export async function syncWorkspaceToSupabaseCrm(
   state: WorkspaceState,
-  options?: { leadSource?: string; crmNotes?: string; forceStage?: CrmLeadStage }
+  options?: {
+    leadSource?: string;
+    crmNotes?: string;
+    forceStage?: CrmLeadStage;
+    userId?: string;
+  }
 ): Promise<boolean> {
   const supa = createSupabaseCrmClient(state.workspaceId);
   if (!supa) return false;
@@ -128,12 +133,15 @@ export async function syncWorkspaceToSupabaseCrm(
     (entry) => entry.stage !== "RECOMMENDED"
   );
 
-  // Preserve CRM-owned stage / notes if row already exists
+  // Preserve CRM-owned stage / notes / user_id if row already exists
   const { data: existingLead } = await supa
     .from("crm_leads")
-    .select("lead_stage, crm_notes, lead_source")
+    .select("lead_stage, crm_notes, lead_source, user_id")
     .eq("workspace_id", state.workspaceId)
     .maybeSingle();
+
+  const resolvedUserId =
+    options?.userId ?? (existingLead?.user_id as string | null) ?? null;
 
   const enquiriesCount = runtimeEntries.length;
   const shortlistedCount = runtimeEntries.filter(
@@ -153,6 +161,7 @@ export async function syncWorkspaceToSupabaseCrm(
   const { error: leadErr } = await supa.from("crm_leads").upsert(
     {
       workspace_id: state.workspaceId,
+      user_id: resolvedUserId,
       student_name: state.profile.name.trim() || "Guest Student",
       email: state.profile.email.trim(),
       personal_phone: state.profile.personalPhone.trim(),
@@ -307,6 +316,62 @@ export async function syncWorkspaceToSupabaseCrm(
   }
 
   return true;
+}
+
+/**
+ * Safely copies an unowned guest workspace onto a newly authenticated user's canonical workspace.
+ * Never claims a workspace that already belongs to another auth.uid() (prevents IDOR takeover).
+ */
+export async function claimGuestWorkspaceForUser(params: {
+  guestWorkspaceId: string;
+  targetWorkspaceId: string;
+  userId: string;
+  userEmail?: string;
+  userName?: string;
+}): Promise<boolean> {
+  const supa = createSupabaseCrmClient();
+  if (!supa) return false;
+
+  const [{ data: existingTarget }, { data: guestRow }] = await Promise.all([
+    supa
+      .from("crm_leads")
+      .select("workspace_id, onboarded")
+      .eq("workspace_id", params.targetWorkspaceId)
+      .maybeSingle(),
+    supa
+      .from("crm_leads")
+      .select("workspace_id, user_id, workspace_state")
+      .eq("workspace_id", params.guestWorkspaceId)
+      .maybeSingle(),
+  ]);
+
+  // If user already has an onboarded canonical workspace, keep it intact
+  if (existingTarget?.onboarded) {
+    return false;
+  }
+
+  // Only allow claiming unowned guest workspaces (user_id must be null)
+  if (!guestRow || guestRow.user_id !== null || !guestRow.workspace_state) {
+    return false;
+  }
+
+  const copied = {
+    ...(guestRow.workspace_state as WorkspaceState),
+    workspaceId: params.targetWorkspaceId,
+    updatedAt: new Date().toISOString(),
+  };
+
+  if (params.userEmail && !copied.profile.email) {
+    copied.profile.email = params.userEmail;
+  }
+  if (params.userName && !copied.profile.name) {
+    copied.profile.name = params.userName;
+  }
+
+  return syncWorkspaceToSupabaseCrm(copied, {
+    userId: params.userId,
+    leadSource: "Signed-In Student",
+  });
 }
 
 export async function seedShowcaseCrmDataIfEmpty(): Promise<void> {

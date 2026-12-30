@@ -102,7 +102,10 @@ export function createDefaultWorkspace(workspaceId: string): WorkspaceState {
   };
 }
 
-export async function loadWorkspace(workspaceId: string): Promise<WorkspaceState> {
+export async function loadWorkspace(
+  workspaceId: string,
+  _userId?: string
+): Promise<WorkspaceState> {
   const cleanId =
     workspaceId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 64) || "default-demo";
 
@@ -127,7 +130,10 @@ export async function loadWorkspace(workspaceId: string): Promise<WorkspaceState
   return fresh;
 }
 
-export async function saveWorkspace(state: WorkspaceState): Promise<WorkspaceState> {
+export async function saveWorkspace(
+  state: WorkspaceState,
+  userId?: string
+): Promise<WorkspaceState> {
   state.updatedAt = new Date().toISOString();
   state.totalCatalogSize = MELBOURNE_CATALOG.length + state.customListings.length;
   GLOBAL_MEMORY_CACHE.set(state.workspaceId, state);
@@ -136,7 +142,7 @@ export async function saveWorkspace(state: WorkspaceState): Promise<WorkspaceSta
   disk[state.workspaceId] = state;
   writeLocalFileMap(disk);
 
-  await syncWorkspaceToSupabaseCrm(state);
+  await syncWorkspaceToSupabaseCrm(state, { userId });
 
   return state;
 }

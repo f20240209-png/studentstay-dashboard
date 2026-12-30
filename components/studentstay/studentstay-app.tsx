@@ -34,11 +34,16 @@ import {
   type StudentGender,
   type WorkspaceSnapshot,
 } from "@/lib/types";
+import { getBrowserSupabaseClient } from "@/lib/supabase/client";
+import AuthModal from "./auth-modal";
 import HomeView from "./home-view";
 import HowVoiceWorksView from "./how-voice-works-view";
 import LiveVoiceModal from "./live-voice-modal";
 import OnboardingWizard from "./onboarding-wizard";
-import PersistentNavbar, { type AppView } from "./persistent-navbar";
+import PersistentNavbar, {
+  type AppView,
+  type NavbarAuthUser,
+} from "./persistent-navbar";
 import PropertyReportDrawer from "./property-report-drawer";
 import ShareShortlistModal from "./share-shortlist-modal";
 import SuggestedLocationsView from "./suggested-locations-view";
@@ -214,6 +219,9 @@ export default function StudentStayApp() {
     Record<string, boolean>
   >({});
   const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authUser, setAuthUser] = useState<NavbarAuthUser | null>(null);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
 
   const [selectedPropertyId, setSelectedPropertyId] = useState<string | null>(
     null
@@ -236,13 +244,113 @@ export default function StudentStayApp() {
   const chatEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const id = getOrCreateBrowserWorkspaceId();
-    setWorkspaceId(id);
-    void fetch(`/api/workspace?workspaceId=${encodeURIComponent(id)}`)
-      .then((r) => r.json())
-      .then((d: WorkspaceSnapshot) => setSnapshot(d))
-      .finally(() => setLoading(false));
+    let active = true;
+    const guestId = getOrCreateBrowserWorkspaceId();
+
+    async function hydrateSessionAndWorkspace() {
+      try {
+        const sessionRes = await fetch("/api/auth/session", {
+          cache: "no-store",
+        });
+        const sessionData = sessionRes.ok
+          ? ((await sessionRes.json()) as {
+              authenticated?: boolean;
+              user?: (NavbarAuthUser & { defaultWorkspaceId: string }) | null;
+            })
+          : { authenticated: false, user: null };
+
+        if (!active) return;
+
+        const signedInUser = sessionData.user ?? null;
+        setAuthUser(signedInUser);
+
+        if (signedInUser) {
+          setWorkspaceId(signedInUser.defaultWorkspaceId);
+          // Safely merge any unowned guest workspace work into the authenticated user's account
+          if (guestId && guestId !== signedInUser.defaultWorkspaceId) {
+            const claimRes = await fetch("/api/auth/session", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                action: "claim_workspace",
+                guestWorkspaceId: guestId,
+              }),
+            });
+            if (claimRes.ok && active) {
+              const claimed = (await claimRes.json()) as {
+                snapshot?: WorkspaceSnapshot;
+                workspaceId?: string;
+              };
+              if (claimed.workspaceId) {
+                window.localStorage.setItem(
+                  "studentstay_workspace_id",
+                  claimed.workspaceId
+                );
+              }
+              if (claimed.snapshot) {
+                setSnapshot(claimed.snapshot);
+                setLoading(false);
+              }
+            }
+          }
+
+          if (window.location.search.includes("auth=signed-in")) {
+            setAuthNotice(
+              `Signed in as ${signedInUser.email || signedInUser.displayName} — your AI Voice Line and matches now sync across devices.`
+            );
+            window.history.replaceState({}, "", window.location.pathname);
+          }
+
+          const wsRes = await fetch(
+            `/api/workspace?workspaceId=${encodeURIComponent(signedInUser.defaultWorkspaceId)}`,
+            { cache: "no-store" }
+          );
+          if (wsRes.ok && active) {
+            setSnapshot((await wsRes.json()) as WorkspaceSnapshot);
+          }
+        } else {
+          setWorkspaceId(guestId);
+          const wsRes = await fetch(
+            `/api/workspace?workspaceId=${encodeURIComponent(guestId)}`,
+            { cache: "no-store" }
+          );
+          if (wsRes.ok && active) {
+            setSnapshot((await wsRes.json()) as WorkspaceSnapshot);
+          }
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+
+    void hydrateSessionAndWorkspace();
+    return () => {
+      active = false;
+    };
   }, []);
+
+  async function handleSignOut() {
+    try {
+      await fetch("/api/auth/session", { method: "DELETE" });
+      const supabase = getBrowserSupabaseClient();
+      if (supabase) {
+        await supabase.auth.signOut({ scope: "local" });
+      }
+    } finally {
+      const freshGuestId = `ws-${crypto.randomUUID().slice(0, 12)}`;
+      window.localStorage.setItem("studentstay_workspace_id", freshGuestId);
+      setAuthUser(null);
+      setAuthNotice(null);
+      setWorkspaceId(freshGuestId);
+      const res = await fetch(
+        `/api/workspace?workspaceId=${encodeURIComponent(freshGuestId)}`,
+        { cache: "no-store" }
+      );
+      if (res.ok) {
+        setSnapshot((await res.json()) as WorkspaceSnapshot);
+      }
+    }
+  }
 
   useEffect(() => {
     if (chatExpanded) {
@@ -417,7 +525,23 @@ export default function StudentStayApp() {
         matchesCount={snapshot.topMatches.length}
         shortlistAndReportsCount={shortlistAndReportsBadgeCount}
         onOpenShareModal={() => setShareModalOpen(true)}
+        authUser={authUser}
+        onOpenAuthModal={() => setAuthModalOpen(true)}
+        onSignOut={() => void handleSignOut()}
       />
+
+      {authNotice && (
+        <div className="bg-[#EAF4F0] border-b border-[#C3DFD5] px-4 py-2 text-center text-xs font-bold text-[#1E5242] flex items-center justify-center gap-3">
+          <span>{authNotice}</span>
+          <button
+            type="button"
+            onClick={() => setAuthNotice(null)}
+            className="underline text-[#2A6856]"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* VIEW 1: PERSISTENT HOME PAGE (Catchphrase #2) */}
       {activeView === "home" && (
@@ -1532,6 +1656,8 @@ export default function StudentStayApp() {
                       sourcePortal: customPortal,
                       agencyName: customAgency,
                       agencyPhone: customPhone,
+                      roomType: "Private bedroom",
+                      billsIncluded: "UNKNOWN",
                     },
                   });
                   setImportModalOpen(false);
@@ -1545,6 +1671,13 @@ export default function StudentStayApp() {
           </div>
         </div>
       )}
+
+      <AuthModal
+        open={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        defaultEmail={snapshot.profile.email}
+        isAnonymousUser={Boolean(authUser?.isAnonymous)}
+      />
     </div>
   );
 }

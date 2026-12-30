@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { runMasterAgentCommand } from "@/lib/master-agent";
 import { clientIp, rateLimit, tooManyRequests } from "@/lib/rate-limit";
 import { buildSnapshot, loadWorkspace, saveWorkspace } from "@/lib/store";
+import { getAuthenticatedUser } from "@/lib/supabase/server";
 import {
   agentCommandSchema,
   parseJsonBody,
@@ -16,14 +17,15 @@ export async function POST(request: Request) {
   if (!perHour.ok) return tooManyRequests(perHour.retryAfterSec);
 
   try {
-    const workspaceId = sanitizeWorkspaceId(
-      request.headers.get("x-workspace-id")
-    );
+    const authUser = await getAuthenticatedUser();
+    const workspaceId = authUser
+      ? authUser.defaultWorkspaceId
+      : sanitizeWorkspaceId(request.headers.get("x-workspace-id"));
     const parsed = await parseJsonBody(request, agentCommandSchema);
     if (!parsed.ok) return parsed.response;
     const text = parsed.data.message;
 
-    const state = await loadWorkspace(workspaceId);
+    const state = await loadWorkspace(workspaceId, authUser?.id);
     const userMsgId = crypto.randomUUID();
     state.chatHistory.push({
       id: userMsgId,
@@ -43,7 +45,7 @@ export async function POST(request: Request) {
       referencedPropertyIds: result.referencedPropertyIds,
     });
 
-    await saveWorkspace(state);
+    await saveWorkspace(state, authUser?.id);
     return NextResponse.json({
       snapshot: buildSnapshot(state),
       executedActions: result.executedActions,
