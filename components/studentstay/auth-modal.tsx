@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   CheckCircle2,
   Loader2,
@@ -29,6 +29,28 @@ export default function AuthModal({
   const [busy, setBusy] = useState<"email" | "google" | null>(null);
   const [sentTo, setSentTo] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [googleEnabled, setGoogleEnabled] = useState<boolean>(true);
+
+  useEffect(() => {
+    if (!open) return;
+    const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const key =
+      process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    if (!url || !key) return;
+    void fetch(`${url}/auth/v1/settings`, {
+      headers: { apikey: key },
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((cfg: { external?: { google?: boolean } } | null) => {
+        if (cfg?.external && typeof cfg.external.google === "boolean") {
+          setGoogleEnabled(cfg.external.google);
+        }
+      })
+      .catch(() => {
+        // Keep button enabled if settings probe is unavailable
+      });
+  }, [open]);
 
   if (!open) return null;
 
@@ -87,6 +109,12 @@ export default function AuthModal({
   }
 
   async function handleGoogleSignIn() {
+    if (!googleEnabled) {
+      setError(
+        "Google Sign-In is currently disabled in this environment—use the instant Email Magic Link below."
+      );
+      return;
+    }
     setBusy("google");
     setError(null);
     try {

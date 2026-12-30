@@ -1,6 +1,8 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type {
+  CrmAccessRole,
   CrmActivityRow,
+  CrmAuditLogRow,
   CrmDashboardSnapshot,
   CrmEnquiryRow,
   CrmLeadRow,
@@ -780,9 +782,17 @@ export async function seedShowcaseCrmLeads(): Promise<void> {
   }
 }
 
-export async function getCrmDashboardSnapshot(): Promise<CrmDashboardSnapshot> {
+export async function getCrmDashboardSnapshot(access?: {
+  role: CrmAccessRole;
+  partnerIds: string[] | null;
+  actorLabel?: string;
+}): Promise<CrmDashboardSnapshot> {
   const cfg = resolveSupabaseConfig();
   const supa = createSupabaseCrmClient();
+  const role: CrmAccessRole = access?.role ?? "admin";
+  const scopedPartnerIds =
+    role === "partner" ? access?.partnerIds ?? [] : null;
+  const actorLabel = access?.actorLabel ?? "Admin";
 
   if (!supa || !cfg) {
     return {
@@ -790,6 +800,9 @@ export async function getCrmDashboardSnapshot(): Promise<CrmDashboardSnapshot> {
       projectRef: "unconfigured",
       region: "ap-southeast-2",
       syncedAt: new Date().toISOString(),
+      accessRole: role,
+      actorLabel,
+      scopedPartnerIds,
       metrics: {
         totalLeads: 0,
         onboardedLeads: 0,
@@ -811,46 +824,60 @@ export async function getCrmDashboardSnapshot(): Promise<CrmDashboardSnapshot> {
       enquiries: [],
       voiceCalls: [],
       activities: [],
+      auditLogs: [],
     };
   }
 
   await seedShowcaseCrmDataIfEmpty();
 
-  const [partnersRes, leadsRes, enquiriesRes, callsRes, activitiesRes] =
-    await Promise.all([
-      supa
-        .from("crm_partners")
-        .select("*")
-        .order("estimated_cpa_aud", { ascending: false }),
-      supa
-        .from("crm_leads")
-        .select(
-          "workspace_id, student_name, email, personal_phone, ai_agent_phone, gender, age, campus, search_mode, group_size, max_weekly_budget, preferred_suburbs, preferred_move_in, room_type, lead_stage, lead_source, assigned_advisor, crm_notes, onboarded, enquiries_count, shortlisted_count, cancelled_count, last_active_at, created_at, updated_at"
-        )
-        .order("updated_at", { ascending: false })
-        .limit(100),
-      supa
-        .from("crm_enquiries")
-        .select("*")
-        .order("updated_at", { ascending: false })
-        .limit(200),
-      supa
-        .from("crm_voice_calls")
-        .select("*")
-        .order("completed_at", { ascending: false })
-        .limit(150),
-      supa
-        .from("crm_activities")
-        .select("*")
-        .order("occurred_at", { ascending: false })
-        .limit(80),
-    ]);
+  const [
+    partnersRes,
+    leadsRes,
+    enquiriesRes,
+    callsRes,
+    activitiesRes,
+    auditRes,
+  ] = await Promise.all([
+    supa
+      .from("crm_partners")
+      .select("*")
+      .order("estimated_cpa_aud", { ascending: false }),
+    supa
+      .from("crm_leads")
+      .select(
+        "workspace_id, student_name, email, personal_phone, ai_agent_phone, gender, age, campus, search_mode, group_size, max_weekly_budget, preferred_suburbs, preferred_move_in, room_type, lead_stage, lead_source, assigned_advisor, crm_notes, onboarded, enquiries_count, shortlisted_count, cancelled_count, last_active_at, created_at, updated_at"
+      )
+      .order("updated_at", { ascending: false })
+      .limit(100),
+    supa
+      .from("crm_enquiries")
+      .select("*")
+      .order("updated_at", { ascending: false })
+      .limit(200),
+    supa
+      .from("crm_voice_calls")
+      .select("*")
+      .order("completed_at", { ascending: false })
+      .limit(150),
+    supa
+      .from("crm_activities")
+      .select("*")
+      .order("occurred_at", { ascending: false })
+      .limit(80),
+    role === "admin"
+      ? supa
+          .from("audit_log")
+          .select("*")
+          .order("created_at", { ascending: false })
+          .limit(80)
+      : Promise.resolve({ data: [] as CrmAuditLogRow[] }),
+  ]);
 
-  const partnersRaw = (partnersRes.data ?? []) as CrmPartnerRow[];
-  const leads = (leadsRes.data ?? []) as CrmLeadRow[];
+  let partnersRaw = (partnersRes.data ?? []) as CrmPartnerRow[];
+  let leads = (leadsRes.data ?? []) as CrmLeadRow[];
   const leadMap = new Map(leads.map((l) => [l.workspace_id, l]));
 
-  const enquiries = ((enquiriesRes.data ?? []) as CrmEnquiryRow[]).map((enq) => {
+  let enquiries = ((enquiriesRes.data ?? []) as CrmEnquiryRow[]).map((enq) => {
     const lead = leadMap.get(enq.workspace_id);
     return {
       ...enq,
@@ -860,7 +887,7 @@ export async function getCrmDashboardSnapshot(): Promise<CrmDashboardSnapshot> {
     };
   });
 
-  const voiceCalls = ((callsRes.data ?? []) as CrmVoiceCallRow[]).map((call) => {
+  let voiceCalls = ((callsRes.data ?? []) as CrmVoiceCallRow[]).map((call) => {
     const lead = leadMap.get(call.workspace_id);
     return {
       ...call,
@@ -868,7 +895,33 @@ export async function getCrmDashboardSnapshot(): Promise<CrmDashboardSnapshot> {
     };
   });
 
-  const activities = (activitiesRes.data ?? []) as CrmActivityRow[];
+  let activities = (activitiesRes.data ?? []) as CrmActivityRow[];
+  const auditLogs = (auditRes.data ?? []) as CrmAuditLogRow[];
+
+  // Strictly scope data and minimize student PII for B2B partner logins
+  if (role === "partner" && scopedPartnerIds) {
+    const allowedPartners = new Set(scopedPartnerIds);
+    partnersRaw = partnersRaw.filter((p) => allowedPartners.has(p.id));
+    enquiries = enquiries.filter(
+      (e) => e.partner_id !== null && allowedPartners.has(e.partner_id)
+    );
+    const allowedEnqIds = new Set(enquiries.map((e) => e.id));
+    const allowedWorkspaces = new Set(enquiries.map((e) => e.workspace_id));
+    voiceCalls = voiceCalls.filter(
+      (c) => c.enquiry_id !== null && allowedEnqIds.has(c.enquiry_id)
+    );
+    activities = activities.filter((a) =>
+      allowedWorkspaces.has(a.workspace_id)
+    );
+    leads = leads
+      .filter((l) => allowedWorkspaces.has(l.workspace_id))
+      .map((l) => ({
+        ...l,
+        email: "",
+        personal_phone: "",
+        crm_notes: "",
+      }));
+  }
 
   const partners: CrmPartnerAttribution[] = partnersRaw.map((p) => {
     const partnerEnqs = enquiries.filter((e) => e.partner_id === p.id);
@@ -936,6 +989,9 @@ export async function getCrmDashboardSnapshot(): Promise<CrmDashboardSnapshot> {
     projectRef,
     region: "Sydney (ap-southeast-2)",
     syncedAt: new Date().toISOString(),
+    accessRole: role,
+    actorLabel,
+    scopedPartnerIds,
     metrics: {
       totalLeads: leads.length,
       onboardedLeads: leads.filter((l) => l.onboarded).length,
@@ -959,6 +1015,7 @@ export async function getCrmDashboardSnapshot(): Promise<CrmDashboardSnapshot> {
     enquiries,
     voiceCalls,
     activities,
+    auditLogs,
   };
 }
 
@@ -966,9 +1023,25 @@ export async function updateCrmEnquiryDeal(params: {
   enquiryId: string;
   pipelineStage?: CrmPipelineStage;
   crmDealNotes?: string;
-}): Promise<void> {
+  actorId?: string;
+  allowedPartnerIds?: string[] | null;
+}): Promise<boolean> {
   const supa = createSupabaseCrmClient();
-  if (!supa) return;
+  if (!supa) return false;
+
+  if (params.allowedPartnerIds) {
+    const { data: existing } = await supa
+      .from("crm_enquiries")
+      .select("partner_id")
+      .eq("id", params.enquiryId)
+      .maybeSingle();
+    if (
+      !existing?.partner_id ||
+      !params.allowedPartnerIds.includes(String(existing.partner_id))
+    ) {
+      return false;
+    }
+  }
 
   const patch: Record<string, unknown> = {
     updated_at: new Date().toISOString(),
@@ -1003,7 +1076,7 @@ export async function updateCrmEnquiryDeal(params: {
 
   await appendAuditLog({
     actorType: "admin",
-    actorId: "crm-admin",
+    actorId: params.actorId ?? "crm-admin",
     action: "crm_enquiry.updated",
     entityType: "crm_enquiry",
     entityId: params.enquiryId,
@@ -1012,6 +1085,7 @@ export async function updateCrmEnquiryDeal(params: {
       notesUpdated: params.crmDealNotes !== undefined,
     },
   });
+  return true;
 }
 
 export async function updateCrmLeadRecord(params: {
@@ -1019,6 +1093,7 @@ export async function updateCrmLeadRecord(params: {
   leadStage?: CrmLeadStage;
   assignedAdvisor?: string;
   crmNotes?: string;
+  actorId?: string;
 }): Promise<void> {
   const supa = createSupabaseCrmClient();
   if (!supa) return;
@@ -1039,7 +1114,7 @@ export async function updateCrmLeadRecord(params: {
 
   await appendAuditLog({
     actorType: "admin",
-    actorId: "crm-admin",
+    actorId: params.actorId ?? "crm-admin",
     action: "crm_lead.updated",
     entityType: "crm_lead",
     entityId: params.workspaceId,
@@ -1064,6 +1139,7 @@ export async function upsertCrmPartnerRecord(params: {
   websiteUrl?: string;
   notes?: string;
   active?: boolean;
+  actorId?: string;
 }): Promise<void> {
   const supa = createSupabaseCrmClient();
   if (!supa) return;
@@ -1097,7 +1173,7 @@ export async function upsertCrmPartnerRecord(params: {
 
   await appendAuditLog({
     actorType: "admin",
-    actorId: "crm-admin",
+    actorId: params.actorId ?? "crm-admin",
     action: "crm_partner.upserted",
     entityType: "crm_partner",
     entityId: cleanId,
@@ -1106,4 +1182,64 @@ export async function upsertCrmPartnerRecord(params: {
       estimatedCpaAud: Math.max(0, Number(params.estimatedCpaAud) || 0),
     },
   });
+}
+
+export async function assignPartnerMemberByEmail(params: {
+  email: string;
+  partnerId: string;
+  memberRole: "owner" | "manager" | "viewer";
+  actorId: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  const supa = createSupabaseCrmClient();
+  if (!supa) return { ok: false, error: "Database not configured." };
+
+  const cleanedEmail = params.email.trim().toLowerCase();
+  const { data: profile } = await supa
+    .from("profiles")
+    .select("id, role, email")
+    .ilike("email", cleanedEmail)
+    .maybeSingle();
+
+  if (!profile?.id) {
+    return {
+      ok: false,
+      error:
+        "No signed-in Homivo user found with that email yet. Ask the partner to sign in once via Google or Magic Link first.",
+    };
+  }
+
+  const { error: memberErr } = await supa.from("partner_members").upsert(
+    {
+      user_id: profile.id,
+      partner_id: params.partnerId,
+      member_role: params.memberRole,
+    },
+    { onConflict: "user_id,partner_id" }
+  );
+
+  if (memberErr) {
+    return { ok: false, error: memberErr.message };
+  }
+
+  if (profile.role !== "admin") {
+    await supa
+      .from("profiles")
+      .update({ role: "partner", updated_at: new Date().toISOString() })
+      .eq("id", profile.id);
+  }
+
+  await appendAuditLog({
+    actorType: "admin",
+    actorId: params.actorId,
+    action: "partner_member.assigned",
+    entityType: "partner_member",
+    entityId: `${params.partnerId}::${profile.id}`,
+    metadata: {
+      email: cleanedEmail,
+      partnerId: params.partnerId,
+      memberRole: params.memberRole,
+    },
+  });
+
+  return { ok: true };
 }

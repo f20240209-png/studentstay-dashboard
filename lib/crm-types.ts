@@ -149,11 +149,27 @@ export type CrmPartnerAttribution = CrmPartnerRow & {
   confirmedRevenueAud: number;
 };
 
+export type CrmAuditLogRow = {
+  id: number;
+  actor_type: "admin" | "student" | "system";
+  actor_id: string;
+  action: string;
+  entity_type: string;
+  entity_id: string;
+  metadata: Record<string, unknown>;
+  created_at: string;
+};
+
+export type CrmAccessRole = "admin" | "partner";
+
 export type CrmDashboardSnapshot = {
   connected: boolean;
   projectRef: string;
   region: string;
   syncedAt: string;
+  accessRole: CrmAccessRole;
+  actorLabel: string;
+  scopedPartnerIds: string[] | null;
   metrics: {
     totalLeads: number;
     onboardedLeads: number;
@@ -175,4 +191,5 @@ export type CrmDashboardSnapshot = {
   enquiries: CrmEnquiryRow[];
   voiceCalls: CrmVoiceCallRow[];
   activities: CrmActivityRow[];
+  auditLogs: CrmAuditLogRow[];
 };

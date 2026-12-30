@@ -238,6 +238,12 @@ export const crmMutationSchema = z.discriminatedUnion("action", [
     }),
   }),
   z.object({
+    action: z.literal("assign_partner_member"),
+    email: z.string().trim().email("Enter a valid email address").max(160),
+    partnerId: z.string().trim().min(1).max(100),
+    memberRole: z.enum(["owner", "manager", "viewer"]).default("manager"),
+  }),
+  z.object({
     action: z.literal("seed_showcase"),
   }),
 ]);

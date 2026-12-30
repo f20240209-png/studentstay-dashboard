@@ -20,7 +20,9 @@ import {
   Plus,
   RefreshCw,
   Search,
+  ShieldCheck,
   Sparkles,
+  UserPlus,
   Users,
   X,
 } from "lucide-react";
@@ -35,7 +37,7 @@ import type {
 import { MELBOURNE_CAMPUSES } from "@/lib/types";
 import HomeyLogo from "./homey-logo";
 
-type CrmTab = "pipeline" | "leads" | "calls" | "partners";
+type CrmTab = "pipeline" | "leads" | "calls" | "partners" | "audit";
 
 const PIPELINE_COLUMNS: {
   stage: CrmPipelineStage;
@@ -136,6 +138,15 @@ export default function CrmDashboard({
 
   // Add B2B Partner modal
   const [showPartnerModal, setShowPartnerModal] = useState(false);
+  const [partnerAssignEmail, setPartnerAssignEmail] = useState("");
+  const [partnerAssignId, setPartnerAssignId] = useState(
+    initialSnapshot.partners[0]?.id ?? "stay-with-ka"
+  );
+  const [partnerAssignStatus, setPartnerAssignStatus] = useState<string | null>(
+    null
+  );
+  const [crmError, setCrmError] = useState<string | null>(null);
+  const isAdmin = snapshot.accessRole === "admin";
   const [newPartner, setNewPartner] = useState({
     name: "",
     portalSource: "",
@@ -165,6 +176,7 @@ export default function CrmDashboard({
 
   async function mutateCrm(payload: Record<string, unknown>, lockKey: string) {
     setBusyId(lockKey);
+    setCrmError(null);
     try {
       const res = await fetch("/api/crm", {
         method: "POST",
@@ -174,9 +186,34 @@ export default function CrmDashboard({
       if (res.ok) {
         const next = (await res.json()) as CrmDashboardSnapshot;
         setSnapshot(next);
+        return true;
       }
+      const errData = (await res.json().catch(() => ({}))) as { error?: string };
+      setCrmError(errData.error ?? "CRM action failed.");
+      return false;
     } finally {
       setBusyId(null);
+    }
+  }
+
+  async function handleAssignPartnerMember(e: React.FormEvent) {
+    e.preventDefault();
+    if (!partnerAssignEmail.trim()) return;
+    setPartnerAssignStatus(null);
+    const ok = await mutateCrm(
+      {
+        action: "assign_partner_member",
+        email: partnerAssignEmail.trim(),
+        partnerId: partnerAssignId,
+        memberRole: "manager",
+      },
+      "assign-partner"
+    );
+    if (ok) {
+      setPartnerAssignStatus(
+        `Granted scoped Partner Portal access to ${partnerAssignEmail.trim()} for ${partnerAssignId}.`
+      );
+      setPartnerAssignEmail("");
     }
   }
 
@@ -281,8 +318,16 @@ export default function CrmDashboard({
             <Link href="/" className="flex items-center">
               <HomeyLogo />
             </Link>
-            <span className="rounded-full bg-[#EAF4F0] border border-[#C3DFD5] px-3 py-1 text-xs font-extrabold text-[#2A6856]">
-              CRM & B2B Partner Console
+            <span
+              className={`rounded-full border px-3 py-1 text-xs font-extrabold ${
+                isAdmin
+                  ? "bg-[#EAF4F0] border-[#C3DFD5] text-[#2A6856]"
+                  : "bg-[#FCF3E6] border-[#ECD3B0] text-[#8D5218]"
+              }`}
+            >
+              {isAdmin
+                ? `Admin CRM · ${snapshot.actorLabel}`
+                : `Partner Portal · ${snapshot.actorLabel}`}
             </span>
           </div>
 
@@ -315,14 +360,16 @@ export default function CrmDashboard({
               <span>Refresh</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => setShowPartnerModal(true)}
-              className="inline-flex items-center gap-1.5 rounded-full bg-[#3D8B74] hover:bg-[#327662] px-4 py-1.5 text-xs font-extrabold text-white shadow-2xs transition"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>Add B2B Partner</span>
-            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => setShowPartnerModal(true)}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[#3D8B74] hover:bg-[#327662] px-4 py-1.5 text-xs font-extrabold text-white shadow-2xs transition"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Add B2B Partner</span>
+              </button>
+            )}
 
             <Link
               href="/"
@@ -484,6 +531,19 @@ export default function CrmDashboard({
         </section>
 
         {/* Primary CRM View Tabs */}
+        {crmError && (
+          <div className="rounded-2xl bg-[#FFF6ED] border border-[#F2D3B3] px-4 py-3 text-xs font-bold text-[#9A4E12] flex items-center justify-between">
+            <span>{crmError}</span>
+            <button
+              type="button"
+              onClick={() => setCrmError(null)}
+              className="underline"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center gap-2">
           {(
             [
@@ -511,6 +571,16 @@ export default function CrmDashboard({
                 count: snapshot.partners.length,
                 icon: Building2,
               },
+              ...(isAdmin
+                ? [
+                    {
+                      id: "audit" as const,
+                      label: "Audit Log",
+                      count: snapshot.auditLogs?.length ?? 0,
+                      icon: ShieldCheck,
+                    },
+                  ]
+                : []),
             ] as const
           ).map((tab) => {
             const Icon = tab.icon;
@@ -1024,15 +1094,67 @@ export default function CrmDashboard({
                   operators.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowPartnerModal(true)}
-                className="inline-flex items-center gap-1.5 rounded-full bg-[#3D8B74] hover:bg-[#327662] px-4 py-2 text-xs font-extrabold text-white"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>Add Partner</span>
-              </button>
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => setShowPartnerModal(true)}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[#3D8B74] hover:bg-[#327662] px-4 py-2 text-xs font-extrabold text-white"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Add Partner</span>
+                </button>
+              )}
             </div>
+
+            {isAdmin && (
+              <form
+                onSubmit={handleAssignPartnerMember}
+                className="px-5 py-4 bg-[#F7F6F0] border-b border-[#E3E5DC] flex flex-wrap items-end gap-3"
+              >
+                <div className="flex-1 min-w-[210px]">
+                  <label className="block text-[11px] font-extrabold uppercase tracking-wider text-[#576660] mb-1">
+                    Grant Scoped Partner Portal Access (By Email)
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    value={partnerAssignEmail}
+                    onChange={(e) => setPartnerAssignEmail(e.target.value)}
+                    placeholder="partner.manager@staywithka.com"
+                    className="w-full rounded-xl border border-[#DCDCD0] bg-white px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-extrabold uppercase tracking-wider text-[#576660] mb-1">
+                    B2B Partner Scope
+                  </label>
+                  <select
+                    value={partnerAssignId}
+                    onChange={(e) => setPartnerAssignId(e.target.value)}
+                    className="rounded-xl border border-[#DCDCD0] bg-white px-3 py-2 text-xs font-bold"
+                  >
+                    {snapshot.partners.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <button
+                  type="submit"
+                  disabled={busyId === "assign-partner"}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[#3D8B74] hover:bg-[#327662] px-4 py-2 text-xs font-extrabold text-white"
+                >
+                  <UserPlus className="h-3.5 w-3.5" />
+                  <span>Grant Partner Access</span>
+                </button>
+                {partnerAssignStatus && (
+                  <p className="w-full text-xs font-bold text-[#1E5242]">
+                    {partnerAssignStatus}
+                  </p>
+                )}
+              </form>
+            )}
 
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
@@ -1121,6 +1243,84 @@ export default function CrmDashboard({
                       </td>
                     </tr>
                   ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+
+        {/* TAB 5: IMMUTABLE AUDIT LOG (ADMIN ONLY) */}
+        {activeTab === "audit" && isAdmin && (
+          <section className="rounded-3xl bg-[#FCFBF8] border border-[#E3E5DC] overflow-hidden shadow-2xs">
+            <div className="p-5 border-b border-[#E3E5DC]">
+              <h2 className="text-lg font-extrabold text-[#26322E]">
+                Immutable Security &amp; Operations Audit Log
+              </h2>
+              <p className="text-xs text-[#576660]">
+                Append-only PostgreSQL trail (`public.audit_log`) tracking CRM
+                deal changes, partner onboarding, role grants, and revocable
+                share links.
+              </p>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead className="bg-[#F2F1EA] border-b border-[#E3E5DC] text-[11px] font-extrabold uppercase tracking-wider text-[#576660]">
+                  <tr>
+                    <th className="px-4 py-3">Timestamp</th>
+                    <th className="px-4 py-3">Actor</th>
+                    <th className="px-4 py-3">Action</th>
+                    <th className="px-4 py-3">Target Entity</th>
+                    <th className="px-4 py-3">Metadata</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#EFEFE7] text-xs">
+                  {(snapshot.auditLogs ?? []).length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={5}
+                        className="px-4 py-8 text-center text-[#73827C]"
+                      >
+                        No audit events recorded yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    (snapshot.auditLogs ?? []).map((log) => (
+                      <tr key={log.id} className="bg-white">
+                        <td className="px-4 py-3 whitespace-nowrap text-[#576660]">
+                          {formatDateTime(log.created_at)}
+                        </td>
+                        <td className="px-4 py-3">
+                          <span
+                            className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-extrabold uppercase mr-1.5 ${
+                              log.actor_type === "admin"
+                                ? "bg-[#EAF4F0] text-[#2A6856]"
+                                : log.actor_type === "system"
+                                ? "bg-[#FCF3E6] text-[#8D5218]"
+                                : "bg-[#EFEFE7] text-[#4C5B55]"
+                            }`}
+                          >
+                            {log.actor_type}
+                          </span>
+                          <span className="font-bold text-[#26322E]">
+                            {log.actor_id}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 font-mono text-[11px] font-bold text-[#2A6856]">
+                          {log.action}
+                        </td>
+                        <td className="px-4 py-3 text-[11px] text-[#576660]">
+                          <span className="font-bold text-[#26322E]">
+                            {log.entity_type}
+                          </span>{" "}
+                          · {log.entity_id}
+                        </td>
+                        <td className="px-4 py-3 text-[11px] text-[#66756F] max-w-md truncate">
+                          {JSON.stringify(log.metadata ?? {})}
+                        </td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>
