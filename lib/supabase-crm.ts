@@ -14,6 +14,8 @@ import type {
   CrmVoiceCallRow,
 } from "./crm-types";
 import { resolveSupabaseConfig } from "./env";
+import { canTransitionPipelineStage } from "./enquiry-state-machine";
+import { getJobQueueSummary } from "./job-queue";
 import { getListingsPipelineStats } from "./listings-repo";
 import { MELBOURNE_CATALOG } from "./melbourne-catalog";
 import type { PortalSource, WorkspaceState } from "./types";
@@ -839,6 +841,7 @@ export async function getCrmDashboardSnapshot(access?: {
     activitiesRes,
     auditRes,
     listingsPipeline,
+    jobQueue,
   ] = await Promise.all([
     supa
       .from("crm_partners")
@@ -874,6 +877,7 @@ export async function getCrmDashboardSnapshot(access?: {
           .limit(80)
       : Promise.resolve({ data: [] as CrmAuditLogRow[] }),
     getListingsPipelineStats(),
+    role === "admin" ? getJobQueueSummary() : Promise.resolve(undefined),
   ]);
 
   let partnersRaw = (partnersRes.data ?? []) as CrmPartnerRow[];
@@ -1020,6 +1024,7 @@ export async function getCrmDashboardSnapshot(access?: {
     activities,
     auditLogs,
     listingsPipeline,
+    jobQueue,
   };
 }
 
@@ -1033,18 +1038,30 @@ export async function updateCrmEnquiryDeal(params: {
   const supa = createSupabaseCrmClient();
   if (!supa) return false;
 
+  const { data: existing } = await supa
+    .from("crm_enquiries")
+    .select("partner_id, pipeline_stage")
+    .eq("id", params.enquiryId)
+    .maybeSingle();
+
   if (params.allowedPartnerIds) {
-    const { data: existing } = await supa
-      .from("crm_enquiries")
-      .select("partner_id")
-      .eq("id", params.enquiryId)
-      .maybeSingle();
     if (
       !existing?.partner_id ||
       !params.allowedPartnerIds.includes(String(existing.partner_id))
     ) {
       return false;
     }
+  }
+
+  if (
+    params.pipelineStage &&
+    existing?.pipeline_stage &&
+    !canTransitionPipelineStage(
+      existing.pipeline_stage as CrmPipelineStage,
+      params.pipelineStage
+    )
+  ) {
+    return false;
   }
 
   const patch: Record<string, unknown> = {

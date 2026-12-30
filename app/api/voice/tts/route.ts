@@ -1,7 +1,9 @@
 import { GoogleGenAI } from "@google/genai";
 import { NextResponse } from "next/server";
 import { resolveGeminiApiKey } from "@/lib/env";
+import { enforceDailyQuota } from "@/lib/quotas";
 import { clientIp, rateLimit, tooManyRequests } from "@/lib/rate-limit";
+import { getAuthenticatedUser } from "@/lib/supabase/server";
 import { parseJsonBody, ttsRequestSchema } from "@/lib/validation";
 
 const TTS_MEMORY_CACHE = (
@@ -24,6 +26,19 @@ export async function POST(request: Request) {
     if (!parsed.ok) return parsed.response;
     const { text, speakerRole } = parsed.data;
     const body = { text, speakerRole };
+
+    const authUser = await getAuthenticatedUser();
+    const quota = await enforceDailyQuota({
+      scopeKey: authUser ? `user:${authUser.id}` : `ip:${ip}`,
+      metric: "tts_requests",
+      authenticated: Boolean(authUser),
+    });
+    if (!quota.allowed) {
+      return NextResponse.json(
+        { error: "Daily neural voice quota reached. Try again tomorrow." },
+        { status: 429, headers: { "Cache-Control": "no-store" } }
+      );
+    }
 
     const apiKey = resolveGeminiApiKey();
     if (!apiKey) {

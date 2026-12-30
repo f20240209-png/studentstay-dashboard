@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { runMasterAgentCommand } from "@/lib/master-agent";
+import { enforceDailyQuota, getRuntimeControls } from "@/lib/quotas";
 import { clientIp, rateLimit, tooManyRequests } from "@/lib/rate-limit";
 import { buildSnapshotAsync, loadWorkspace, saveWorkspace } from "@/lib/store";
 import { getAuthenticatedUser } from "@/lib/supabase/server";
@@ -17,7 +18,31 @@ export async function POST(request: Request) {
   if (!perHour.ok) return tooManyRequests(perHour.retryAfterSec);
 
   try {
+    const { map: controls } = await getRuntimeControls();
+    if (!controls.ai_agent_enabled) {
+      return NextResponse.json(
+        { error: "Master AI Agent is temporarily paused by an administrator." },
+        { status: 503, headers: { "Cache-Control": "no-store" } }
+      );
+    }
+
     const authUser = await getAuthenticatedUser();
+    const quota = await enforceDailyQuota({
+      scopeKey: authUser ? `user:${authUser.id}` : `ip:${ip}`,
+      metric: "agent_messages",
+      authenticated: Boolean(authUser),
+    });
+    if (!quota.allowed) {
+      return NextResponse.json(
+        {
+          error: authUser
+            ? `Daily AI Agent limit reached (${quota.limit}/day). Resets at midnight Melbourne time.`
+            : `Guest daily AI limit reached (${quota.limit}/day). Sign in for free to unlock higher daily limits.`,
+        },
+        { status: 429, headers: { "Cache-Control": "no-store" } }
+      );
+    }
+
     const workspaceId = authUser
       ? authUser.defaultWorkspaceId
       : sanitizeWorkspaceId(request.headers.get("x-workspace-id"));

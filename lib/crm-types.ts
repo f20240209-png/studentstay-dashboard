@@ -199,4 +199,20 @@ export type CrmDashboardSnapshot = {
     lastSyncSource: string | null;
     recentPriceChanges: number;
   };
+  jobQueue?: {
+    queued: number;
+    running: number;
+    retryScheduled: number;
+    completed: number;
+    failed: number;
+    melbourneBusinessHoursNow: boolean;
+    activeProvider: "simulated" | "vapi";
+    controls: {
+      key: "ai_agent_enabled" | "voice_calls_enabled" | "live_vapi_enabled";
+      enabled: boolean;
+      description: string;
+      updated_by: string;
+      updated_at: string;
+    }[];
+  };
 };

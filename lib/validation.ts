@@ -244,6 +244,15 @@ export const crmMutationSchema = z.discriminatedUnion("action", [
     memberRole: z.enum(["owner", "manager", "viewer"]).default("manager"),
   }),
   z.object({
+    action: z.literal("toggle_runtime_control"),
+    key: z.enum([
+      "ai_agent_enabled",
+      "voice_calls_enabled",
+      "live_vapi_enabled",
+    ]),
+    enabled: z.boolean(),
+  }),
+  z.object({
     action: z.literal("seed_showcase"),
   }),
 ]);

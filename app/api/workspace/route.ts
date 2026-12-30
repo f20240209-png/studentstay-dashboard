@@ -1,5 +1,8 @@
 import { NextResponse } from "next/server";
+import { dispatchEnquiryJob } from "@/lib/job-queue";
+import { getActiveMelbourneCatalog } from "@/lib/listings-repo";
 import { MELBOURNE_CATALOG } from "@/lib/melbourne-catalog";
+import { enforceDailyQuota } from "@/lib/quotas";
 import { clientIp, rateLimit, tooManyRequests } from "@/lib/rate-limit";
 import {
   buildSnapshotAsync,
@@ -213,15 +216,40 @@ export async function POST(request: Request) {
     }
 
     if (body.action === "quick_inquire" && body.propertyIds?.length) {
-      const fullCatalog = [...state.customListings, ...MELBOURNE_CATALOG];
+      const quota = await enforceDailyQuota({
+        scopeKey: userId ? `user:${userId}` : `ip:${clientIp(request)}`,
+        metric: "voice_enquiries",
+        authenticated: Boolean(userId),
+        increment: body.propertyIds.length,
+      });
+      if (!quota.allowed) {
+        return NextResponse.json(
+          {
+            error: `Daily voice enquiry quota reached (${quota.limit}/day). Sign in or try again tomorrow.`,
+          },
+          { status: 429 }
+        );
+      }
+
+      const activeCatalog = await getActiveMelbourneCatalog();
+      const fullCatalog = [...state.customListings, ...activeCatalog.listings];
       for (const id of body.propertyIds) {
         const listing = fullCatalog.find((c) => c.id === id);
         if (!listing) continue;
-        state.propertyStates[id] = runSimulatedEnquiryCall(
+        const dispatched = await dispatchEnquiryJob({
+          workspaceId,
+          userId,
           listing,
-          state.profile,
-          state.preferences
-        );
+          profile: state.profile,
+          preferences: state.preferences,
+          jobType: "OUTBOUND_ENQUIRY",
+        });
+        if (dispatched.paused) {
+          return NextResponse.json({ error: dispatched.error }, { status: 503 });
+        }
+        if (dispatched.runtimeState) {
+          state.propertyStates[id] = dispatched.runtimeState;
+        }
       }
       state.activityLog.unshift({
         id: crypto.randomUUID(),
@@ -235,15 +263,39 @@ export async function POST(request: Request) {
     }
 
     if (body.action === "quick_cancel" && body.propertyIds?.length) {
-      const fullCatalog = [...state.customListings, ...MELBOURNE_CATALOG];
+      const quota = await enforceDailyQuota({
+        scopeKey: userId ? `user:${userId}` : `ip:${clientIp(request)}`,
+        metric: "voice_cancellations",
+        authenticated: Boolean(userId),
+        increment: body.propertyIds.length,
+      });
+      if (!quota.allowed) {
+        return NextResponse.json(
+          { error: `Daily cancellation quota reached (${quota.limit}/day).` },
+          { status: 429 }
+        );
+      }
+
+      const activeCatalog = await getActiveMelbourneCatalog();
+      const fullCatalog = [...state.customListings, ...activeCatalog.listings];
       for (const id of body.propertyIds) {
         const listing = fullCatalog.find((c) => c.id === id);
         if (!listing) continue;
-        state.propertyStates[id] = runSimulatedCancellationCall(
+        const dispatched = await dispatchEnquiryJob({
+          workspaceId,
+          userId,
           listing,
-          state.profile,
-          state.propertyStates[id]
-        );
+          profile: state.profile,
+          preferences: state.preferences,
+          jobType: "OUTBOUND_CANCELLATION",
+          existingState: state.propertyStates[id],
+        });
+        if (dispatched.paused) {
+          return NextResponse.json({ error: dispatched.error }, { status: 503 });
+        }
+        if (dispatched.runtimeState) {
+          state.propertyStates[id] = dispatched.runtimeState;
+        }
       }
       state.activityLog.unshift({
         id: crypto.randomUUID(),

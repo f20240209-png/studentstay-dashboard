@@ -571,6 +571,69 @@ export default function CrmDashboard({
             </div>
           </div>
 
+          {/* Admin Runtime Kill Switches & Job Queue Strip */}
+          {isAdmin && snapshot.jobQueue && (
+            <div className="rounded-2xl bg-[#F7F6F0] border border-[#E3E5DC] p-3.5 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="font-extrabold text-[#26322E]">
+                  Voice Queue &amp; Circuit Breakers:
+                </span>
+                <span className="rounded-full bg-white border border-[#DCDCD0] px-2.5 py-0.5 text-[11px] font-bold text-[#4C5B55]">
+                  Provider:{" "}
+                  <strong className="text-[#2A6856]">
+                    {snapshot.jobQueue.activeProvider === "vapi"
+                      ? "Live Vapi PSTN"
+                      : "Simulated (Credits Preserved)"}
+                  </strong>
+                </span>
+                <span className="rounded-full bg-white border border-[#DCDCD0] px-2.5 py-0.5 text-[11px] font-semibold text-[#576660]">
+                  Jobs: {snapshot.jobQueue.completed} done ·{" "}
+                  {snapshot.jobQueue.queued + snapshot.jobQueue.retryScheduled}{" "}
+                  queued · {snapshot.jobQueue.failed} failed
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {snapshot.jobQueue.controls.map((ctrl) => (
+                  <button
+                    key={ctrl.key}
+                    type="button"
+                    disabled={busyId === `ctrl:${ctrl.key}`}
+                    onClick={() =>
+                      void mutateCrm(
+                        {
+                          action: "toggle_runtime_control",
+                          key: ctrl.key,
+                          enabled: !ctrl.enabled,
+                        },
+                        `ctrl:${ctrl.key}`
+                      )
+                    }
+                    title={ctrl.description}
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-extrabold transition ${
+                      ctrl.enabled
+                        ? "bg-[#EAF4F0] border-[#A7DEC0] text-[#1E5242]"
+                        : "bg-[#FFF6ED] border-[#F2D3B3] text-[#9A4E12]"
+                    }`}
+                  >
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        ctrl.enabled ? "bg-[#3D8B74]" : "bg-[#C87D32]"
+                      }`}
+                    />
+                    <span>
+                      {ctrl.key === "ai_agent_enabled"
+                        ? "AI Chat"
+                        : ctrl.key === "voice_calls_enabled"
+                        ? "Voice Jobs"
+                        : "Live Vapi"}
+                      : {ctrl.enabled ? "ON" : "OFF"}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Partner Attribution Filter Pills */}
           <div className="flex items-center gap-2 overflow-x-auto pb-1">
             <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#66756F] shrink-0">

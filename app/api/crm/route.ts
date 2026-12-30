@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { guardCrmApi } from "@/lib/admin-auth";
+import { updateRuntimeControl } from "@/lib/quotas";
 import {
   assignPartnerMemberByEmail,
   getCrmDashboardSnapshot,
@@ -119,6 +120,28 @@ export async function POST(request: Request) {
         return NextResponse.json(
           { error: result.error || "Could not assign partner user." },
           { status: 400, headers: NO_STORE }
+        );
+      }
+      return NextResponse.json(
+        await getCrmDashboardSnapshot({
+          role: access.role,
+          partnerIds: access.partnerIds,
+          actorLabel: access.actorLabel,
+        }),
+        { headers: NO_STORE }
+      );
+    }
+
+    if (body.action === "toggle_runtime_control") {
+      const ok = await updateRuntimeControl({
+        key: body.key,
+        enabled: body.enabled,
+        actorId: access.actorId,
+      });
+      if (!ok) {
+        return NextResponse.json(
+          { error: "Could not update runtime control." },
+          { status: 500, headers: NO_STORE }
         );
       }
       return NextResponse.json(
