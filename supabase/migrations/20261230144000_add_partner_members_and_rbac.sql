@@ -40,6 +40,8 @@ create policy "CRM server deletes partner memberships"
   to anon, authenticated
   using ( (select private.is_crm_server()) );
 
+grant select, update on table public.profiles to anon;
+
 create policy "CRM server reads profiles"
   on public.profiles for select
   to anon

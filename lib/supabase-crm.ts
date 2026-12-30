@@ -14,6 +14,7 @@ import type {
   CrmVoiceCallRow,
 } from "./crm-types";
 import { resolveSupabaseConfig } from "./env";
+import { getListingsPipelineStats } from "./listings-repo";
 import { MELBOURNE_CATALOG } from "./melbourne-catalog";
 import type { PortalSource, WorkspaceState } from "./types";
 import {
@@ -837,6 +838,7 @@ export async function getCrmDashboardSnapshot(access?: {
     callsRes,
     activitiesRes,
     auditRes,
+    listingsPipeline,
   ] = await Promise.all([
     supa
       .from("crm_partners")
@@ -871,6 +873,7 @@ export async function getCrmDashboardSnapshot(access?: {
           .order("created_at", { ascending: false })
           .limit(80)
       : Promise.resolve({ data: [] as CrmAuditLogRow[] }),
+    getListingsPipelineStats(),
   ]);
 
   let partnersRaw = (partnersRes.data ?? []) as CrmPartnerRow[];
@@ -1016,6 +1019,7 @@ export async function getCrmDashboardSnapshot(access?: {
     voiceCalls,
     activities,
     auditLogs,
+    listingsPipeline,
   };
 }
 

@@ -10,7 +10,7 @@
     "build": "next build --webpack",
     "start": "next start --port 3000",
     "typecheck": "tsc --noEmit",
-    "test": "node scripts/test-prototype.mjs && node scripts/test-security.mjs && node scripts/test-validation.mjs && node scripts/test-share-tokens.mjs"
+    "test": "node scripts/test-prototype.mjs && node scripts/test-security.mjs && node scripts/test-validation.mjs && node scripts/test-share-tokens.mjs && node scripts/test-listings-pipeline.mjs"
   },
   "dependencies": {
     "@google/genai": "^3.8.0",

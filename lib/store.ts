@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { resolveGeminiApiKey, resolveSupabaseConfig } from "./env";
+import { getActiveMelbourneCatalog } from "./listings-repo";
 import { MELBOURNE_CATALOG } from "./melbourne-catalog";
 import { rankAndSelectTop15 } from "./scoring";
 import { buildSuburbRecommendations } from "./suburb-advisor";
@@ -8,7 +9,7 @@ import {
   loadWorkspaceFromSupabase,
   syncWorkspaceToSupabaseCrm,
 } from "./supabase-crm";
-import type { WorkspaceSnapshot, WorkspaceState } from "./types";
+import type { CatalogListing, WorkspaceSnapshot, WorkspaceState } from "./types";
 
 const GLOBAL_MEMORY_CACHE = (
   globalThis as unknown as { __studentStayWorkspaces?: Map<string, WorkspaceState> }
@@ -147,7 +148,14 @@ export async function saveWorkspace(
   return state;
 }
 
-export function buildSnapshot(state: WorkspaceState): WorkspaceSnapshot {
+export function buildSnapshot(
+  state: WorkspaceState,
+  catalogOverride?: {
+    listings: CatalogListing[];
+    source: "supabase-postgres" | "static-fallback";
+    syncedAt: string;
+  }
+): WorkspaceSnapshot {
   if (!state.preferences.searchMode) {
     state.preferences.searchMode = "solo";
     state.preferences.groupSize = 1;
@@ -161,7 +169,8 @@ export function buildSnapshot(state: WorkspaceState): WorkspaceSnapshot {
   if (!state.profile.gender) {
     state.profile.gender = "Prefer not to say";
   }
-  const fullCatalog = [...state.customListings, ...MELBOURNE_CATALOG];
+  const baseCatalog = catalogOverride?.listings ?? MELBOURNE_CATALOG;
+  const fullCatalog = [...state.customListings, ...baseCatalog];
   const { top15, matchingListings, filteredCount, allScored } = rankAndSelectTop15(
     fullCatalog,
     state.preferences,
@@ -193,5 +202,14 @@ export function buildSnapshot(state: WorkspaceState): WorkspaceSnapshot {
     databaseMode: resolveSupabaseConfig()
       ? "supabase-postgres"
       : "local-fallback",
+    listingsSource: catalogOverride?.source ?? "static-fallback",
+    listingsSyncedAt: catalogOverride?.syncedAt,
   };
+}
+
+export async function buildSnapshotAsync(
+  state: WorkspaceState
+): Promise<WorkspaceSnapshot> {
+  const catalog = await getActiveMelbourneCatalog();
+  return buildSnapshot(state, catalog);
 }

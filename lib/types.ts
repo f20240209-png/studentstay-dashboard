@@ -221,6 +221,9 @@ export type CatalogListing = {
   transitSummary: string;
   unknownFieldsBeforeCall: string[];
   hiddenCallReveal: HiddenCallReveal;
+  lastSeenAt?: string;
+  lastVerifiedAt?: string;
+  listingStatus?: "ACTIVE" | "STALE" | "LEASED" | "ARCHIVED";
 };
 
 export type PropertyRuntimeState = {
@@ -351,4 +354,6 @@ export type WorkspaceSnapshot = {
   activityLog: ActivityEvent[];
   llmMode: "gemini-helium" | "built-in-engine";
   databaseMode?: "supabase-postgres" | "local-fallback";
+  listingsSource?: "supabase-postgres" | "static-fallback";
+  listingsSyncedAt?: string;
 };

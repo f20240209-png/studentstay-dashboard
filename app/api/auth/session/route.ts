@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { isSameOrigin } from "@/lib/admin-auth";
 import { clientIp, rateLimit, tooManyRequests } from "@/lib/rate-limit";
-import { buildSnapshot, loadWorkspace, saveWorkspace } from "@/lib/store";
+import { buildSnapshotAsync, loadWorkspace, saveWorkspace } from "@/lib/store";
 import { claimGuestWorkspaceForUser } from "@/lib/supabase-crm";
 import {
   createServerSupabaseClient,
@@ -74,7 +74,7 @@ export async function POST(request: Request) {
       ok: true,
       workspaceId: canonicalId,
       user,
-      snapshot: buildSnapshot(state),
+      snapshot: await buildSnapshotAsync(state),
     },
     { headers: NO_STORE }
   );

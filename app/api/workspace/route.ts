@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { MELBOURNE_CATALOG } from "@/lib/melbourne-catalog";
 import { clientIp, rateLimit, tooManyRequests } from "@/lib/rate-limit";
 import {
-  buildSnapshot,
+  buildSnapshotAsync,
   createDefaultWorkspace,
   loadWorkspace,
   saveWorkspace,
@@ -66,7 +66,7 @@ export async function GET(request: Request) {
   if (!limit.ok) return tooManyRequests(limit.retryAfterSec);
   const { workspaceId, userId } = await resolveWorkspaceContext(request);
   const state = await loadWorkspace(workspaceId, userId);
-  return NextResponse.json(buildSnapshot(state), {
+  return NextResponse.json(await buildSnapshotAsync(state), {
     headers: { "Cache-Control": "private, no-store" },
   });
 }
@@ -85,7 +85,7 @@ export async function POST(request: Request) {
       const fresh = createDefaultWorkspace(workspaceId);
       if (userEmail) fresh.profile.email = userEmail;
       await saveWorkspace(fresh, userId);
-      return NextResponse.json(buildSnapshot(fresh));
+      return NextResponse.json(await buildSnapshotAsync(fresh));
     }
 
     const state = await loadWorkspace(workspaceId, userId);
@@ -139,7 +139,7 @@ export async function POST(request: Request) {
       }
 
       await saveWorkspace(state, userId);
-      return NextResponse.json(buildSnapshot(state));
+      return NextResponse.json(await buildSnapshotAsync(state));
     }
 
     if (body.action === "apply_suburb_selection") {
@@ -155,7 +155,7 @@ export async function POST(request: Request) {
       }
       state.profile.locationGuideSeen = true;
       await saveWorkspace(state, userId);
-      return NextResponse.json(buildSnapshot(state));
+      return NextResponse.json(await buildSnapshotAsync(state));
     }
 
     if (body.action === "update_preferences" || body.action === "set_group_mode") {
@@ -183,7 +183,7 @@ export async function POST(request: Request) {
         details: `Max $${state.preferences.maxWeeklyBudget}/wk · Re-scored ${MELBOURNE_CATALOG.length + state.customListings.length} Melbourne listings.`,
       });
       await saveWorkspace(state, userId);
-      return NextResponse.json(buildSnapshot(state));
+      return NextResponse.json(await buildSnapshotAsync(state));
     }
 
     if (body.action === "toggle_shortlist" && body.propertyIds?.length) {
@@ -209,7 +209,7 @@ export async function POST(request: Request) {
         }
       }
       await saveWorkspace(state, userId);
-      return NextResponse.json(buildSnapshot(state));
+      return NextResponse.json(await buildSnapshotAsync(state));
     }
 
     if (body.action === "quick_inquire" && body.propertyIds?.length) {
@@ -231,7 +231,7 @@ export async function POST(request: Request) {
         details: `Used ${state.profile.aiAgentPhone} to gather verified rent, bills, bond, and availability reports.`,
       });
       await saveWorkspace(state, userId);
-      return NextResponse.json(buildSnapshot(state));
+      return NextResponse.json(await buildSnapshotAsync(state));
     }
 
     if (body.action === "quick_cancel" && body.propertyIds?.length) {
@@ -253,7 +253,7 @@ export async function POST(request: Request) {
         details: "Outbound cancellation calls completed; follow-up agency calls stopped.",
       });
       await saveWorkspace(state, userId);
-      return NextResponse.json(buildSnapshot(state));
+      return NextResponse.json(await buildSnapshotAsync(state));
     }
 
     if (body.action === "add_custom_listing" && body.customListing) {
@@ -315,7 +315,7 @@ export async function POST(request: Request) {
         state.preferences
       );
       await saveWorkspace(state, userId);
-      return NextResponse.json(buildSnapshot(state));
+      return NextResponse.json(await buildSnapshotAsync(state));
     }
 
     return NextResponse.json({ error: "Unsupported action" }, { status: 400 });

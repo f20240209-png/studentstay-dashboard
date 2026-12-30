@@ -192,4 +192,11 @@ export type CrmDashboardSnapshot = {
   voiceCalls: CrmVoiceCallRow[];
   activities: CrmActivityRow[];
   auditLogs: CrmAuditLogRow[];
+  listingsPipeline?: {
+    activeListingsCount: number;
+    staleListingsCount: number;
+    lastSyncedAt: string | null;
+    lastSyncSource: string | null;
+    recentPriceChanges: number;
+  };
 };

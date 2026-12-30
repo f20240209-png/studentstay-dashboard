@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { runMasterAgentCommand } from "@/lib/master-agent";
 import { clientIp, rateLimit, tooManyRequests } from "@/lib/rate-limit";
-import { buildSnapshot, loadWorkspace, saveWorkspace } from "@/lib/store";
+import { buildSnapshotAsync, loadWorkspace, saveWorkspace } from "@/lib/store";
 import { getAuthenticatedUser } from "@/lib/supabase/server";
 import {
   agentCommandSchema,
@@ -47,7 +47,7 @@ export async function POST(request: Request) {
 
     await saveWorkspace(state, authUser?.id);
     return NextResponse.json({
-      snapshot: buildSnapshot(state),
+      snapshot: await buildSnapshotAsync(state),
       executedActions: result.executedActions,
       referencedPropertyIds: result.referencedPropertyIds,
     });

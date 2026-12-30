@@ -124,6 +124,9 @@ export default function CrmDashboard({
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [syncingListings, setSyncingListings] = useState(false);
+  const [hideDemoLeads, setHideDemoLeads] = useState(false);
+  const [syncBanner, setSyncBanner] = useState<string | null>(null);
 
   // Selected call transcript drawer
   const [activeCall, setActiveCall] = useState<CrmVoiceCallRow | null>(null);
@@ -217,9 +220,41 @@ export default function CrmDashboard({
     }
   }
 
+  async function handleSyncListingsDb() {
+    setSyncingListings(true);
+    setCrmError(null);
+    setSyncBanner(null);
+    try {
+      const res = await fetch("/api/sync/rentals", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: "seed_catalog" }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        upsertedCount?: number;
+        priceChangesCount?: number;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        setCrmError(data.error ?? "Listings sync failed.");
+        return;
+      }
+      setSyncBanner(
+        `Synced ${data.upsertedCount ?? 0} Melbourne listings into Sydney Postgres (${data.priceChangesCount ?? 0} price changes tracked).`
+      );
+      await refreshCrm();
+    } finally {
+      setSyncingListings(false);
+    }
+  }
+
   const filteredEnquiries = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return snapshot.enquiries.filter((enq) => {
+      if (hideDemoLeads && enq.workspace_id.startsWith("ws-showcase-")) {
+        return false;
+      }
       if (
         selectedPartnerId !== "all" &&
         enq.partner_id !== selectedPartnerId
@@ -234,11 +269,14 @@ export default function CrmDashboard({
         enq.source_portal.toLowerCase().includes(q)
       );
     });
-  }, [snapshot.enquiries, selectedPartnerId, searchQuery]);
+  }, [snapshot.enquiries, selectedPartnerId, searchQuery, hideDemoLeads]);
 
   const filteredLeads = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return snapshot.leads.filter((lead) => {
+      if (hideDemoLeads && lead.workspace_id.startsWith("ws-showcase-")) {
+        return false;
+      }
       if (!q) return true;
       return (
         lead.student_name.toLowerCase().includes(q) ||
@@ -247,11 +285,14 @@ export default function CrmDashboard({
         lead.ai_agent_phone.toLowerCase().includes(q)
       );
     });
-  }, [snapshot.leads, searchQuery]);
+  }, [snapshot.leads, searchQuery, hideDemoLeads]);
 
   const filteredCalls = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return snapshot.voiceCalls.filter((call) => {
+      if (hideDemoLeads && call.workspace_id.startsWith("ws-showcase-")) {
+        return false;
+      }
       if (selectedPartnerId !== "all") {
         const matchingEnq = snapshot.enquiries.find(
           (e) => e.id === call.enquiry_id
@@ -268,7 +309,13 @@ export default function CrmDashboard({
         call.headline.toLowerCase().includes(q)
       );
     });
-  }, [snapshot.voiceCalls, snapshot.enquiries, selectedPartnerId, searchQuery]);
+  }, [
+    snapshot.voiceCalls,
+    snapshot.enquiries,
+    selectedPartnerId,
+    searchQuery,
+    hideDemoLeads,
+  ]);
 
   function openCallForEnquiry(enq: CrmEnquiryRow) {
     const found = snapshot.voiceCalls.find(
@@ -361,14 +408,31 @@ export default function CrmDashboard({
             </button>
 
             {isAdmin && (
-              <button
-                type="button"
-                onClick={() => setShowPartnerModal(true)}
-                className="inline-flex items-center gap-1.5 rounded-full bg-[#3D8B74] hover:bg-[#327662] px-4 py-1.5 text-xs font-extrabold text-white shadow-2xs transition"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>Add B2B Partner</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => void handleSyncListingsDb()}
+                  disabled={syncingListings}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[#EAF4F0] hover:bg-[#DCEEE7] border border-[#C3DFD5] px-3.5 py-1.5 text-xs font-bold text-[#2A6856] transition"
+                >
+                  <Database
+                    className={`h-3.5 w-3.5 ${syncingListings ? "animate-pulse" : ""}`}
+                  />
+                  <span>
+                    {syncingListings
+                      ? "Syncing..."
+                      : `Sync Listings (${snapshot.listingsPipeline?.activeListingsCount ?? 0})`}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowPartnerModal(true)}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[#3D8B74] hover:bg-[#327662] px-4 py-1.5 text-xs font-extrabold text-white shadow-2xs transition"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Add B2B Partner</span>
+                </button>
+              </>
             )}
 
             <Link
@@ -410,7 +474,18 @@ export default function CrmDashboard({
                 into Supabase PostgreSQL (`{snapshot.projectRef}`).
               </p>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setHideDemoLeads((v) => !v)}
+                className={`rounded-full px-3.5 py-2 text-xs font-bold border transition ${
+                  hideDemoLeads
+                    ? "bg-[#3D8B74] border-[#3D8B74] text-white"
+                    : "bg-white border-[#DCDCD0] text-[#4C5B55] hover:bg-[#EFEFE7]"
+                }`}
+              >
+                {hideDemoLeads ? "Showing Real Users Only" : "Hide Demo Leads"}
+              </button>
               <div className="relative">
                 <Search className="h-4 w-4 text-[#73827C] absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
@@ -531,6 +606,18 @@ export default function CrmDashboard({
         </section>
 
         {/* Primary CRM View Tabs */}
+        {syncBanner && (
+          <div className="rounded-2xl bg-[#EAF4F0] border border-[#C3DFD5] px-4 py-3 text-xs font-bold text-[#1E5242] flex items-center justify-between">
+            <span>{syncBanner}</span>
+            <button
+              type="button"
+              onClick={() => setSyncBanner(null)}
+              className="underline"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
         {crmError && (
           <div className="rounded-2xl bg-[#FFF6ED] border border-[#F2D3B3] px-4 py-3 text-xs font-bold text-[#9A4E12] flex items-center justify-between">
             <span>{crmError}</span>

@@ -3,7 +3,7 @@ import { ShieldAlert } from "lucide-react";
 import HomeyLogo from "@/components/studentstay/homey-logo";
 import SharedShortlistReport from "@/components/studentstay/shared-shortlist-report";
 import { resolveActiveShareLink } from "@/lib/share-links";
-import { buildSnapshot, loadWorkspace } from "@/lib/store";
+import { buildSnapshotAsync, loadWorkspace } from "@/lib/store";
 
 export const dynamic = "force-dynamic";
 
@@ -50,7 +50,7 @@ export default async function SecureSharedShortlistPage({
   }
 
   const state = await loadWorkspace(resolved.workspaceId);
-  const snapshot = buildSnapshot(state);
+  const snapshot = await buildSnapshotAsync(state);
 
   // Minimize PII & never expose the underlying workspaceId on public read-only links
   const safeSnapshot = {

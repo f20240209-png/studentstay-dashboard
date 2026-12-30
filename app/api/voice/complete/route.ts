@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { MELBOURNE_CATALOG } from "@/lib/melbourne-catalog";
 import { clientIp, rateLimit, tooManyRequests } from "@/lib/rate-limit";
 import { formatAud } from "@/lib/scoring";
-import { buildSnapshot, loadWorkspace, saveWorkspace } from "@/lib/store";
+import { buildSnapshotAsync, loadWorkspace, saveWorkspace } from "@/lib/store";
 import { getAuthenticatedUser } from "@/lib/supabase/server";
 import {
   parseJsonBody,
@@ -50,7 +50,7 @@ export async function POST(request: Request) {
         propertyId: listing.id,
       });
       await saveWorkspace(state, authUser?.id);
-      return NextResponse.json(buildSnapshot(state));
+      return NextResponse.json(await buildSnapshotAsync(state));
     }
 
     // Parse any live spoken overrides from the actual conversation transcript!
@@ -135,7 +135,7 @@ export async function POST(request: Request) {
     });
 
     await saveWorkspace(state);
-    return NextResponse.json(buildSnapshot(state));
+    return NextResponse.json(await buildSnapshotAsync(state));
   } catch (error) {
     return NextResponse.json(
       { error: error instanceof Error ? error.message : "Failed to save call report" },
