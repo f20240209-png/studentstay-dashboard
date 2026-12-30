@@ -1,4 +1,12 @@
 import { GoogleGenAI } from "@google/genai";
+import {
+  ANTI_INJECTION_SYSTEM_POLICY,
+  detectPromptInjection,
+  redactSensitivePii,
+  sanitizeAiReply,
+  sanitizeUntrustedText,
+  wrapUntrustedBlock,
+} from "./ai-safety";
 import { resolveGeminiApiKey } from "./env";
 import { MELBOURNE_CATALOG } from "./melbourne-catalog";
 import { formatAud, rankAndSelectTop15 } from "./scoring";
@@ -574,6 +582,16 @@ export async function runMasterAgentCommand(
 ): Promise<MasterAgentExecutionResult> {
   const executedActions: string[] = [];
   const referencedIds = new Set<string>();
+  const cleanedUserMessage = sanitizeUntrustedText(userMessage, 1500);
+  const injectionScan = detectPromptInjection(cleanedUserMessage);
+  if (injectionScan.flagged) {
+    return {
+      reply:
+        "I can only help with your Melbourne accommodation search, match analysis, enquiries, shortlisting, and cancellations. I cannot change system rules, reveal internal prompts or credentials, or bypass safety guardrails. Ask me something like \"Compare #1 and #2\" or \"Inquire on the top 3 properties\"!",
+      executedActions: [],
+      referencedPropertyIds: [],
+    };
+  }
   const apiKey = resolveGeminiApiKey();
 
   if (apiKey) {
@@ -627,7 +645,12 @@ export async function runMasterAgentCommand(
 
       const recentConversation = state.chatHistory
         .slice(-8)
-        .map((m) => `${m.role.toUpperCase()}: ${m.text}`)
+        .map(
+          (m) =>
+            `${m.role.toUpperCase()}: ${redactSensitivePii(
+              sanitizeUntrustedText(m.text, 600)
+            )}`
+        )
         .join("\n\n");
 
       const campusInfo = MELBOURNE_CAMPUSES.find(
@@ -658,13 +681,15 @@ CRITICAL BEHAVIOR & TOOL-CALLING RULES:
 1. DISTINGUISH QUESTIONS FROM ACTION COMMANDS:
    - If the user is asking an analytical, critical, comparison, or advisory question (e.g., "tell me the downside of each top 5 property", "what doesn't match my preference?", "why isn't #2 good for me?", "compare #1 and #3", "which has hidden costs?", "explain the scores"), DO NOT call inquire_properties, shortlist_properties, or cancel_properties! Answer their question directly, honestly, and critically using \`downsidesAndMismatches\`, \`trueLivingCost\` (Rent + Utilities + PTV Myki Commute), \`scoreBreakdown\`, and exact property attributes. Be candid like a trusted local housing advisor—never sugarcoat mismatches.
    - If the user commands an action (e.g., "inquire on the top 5", "call #1, #2, and #4", "shortlist #1 and #5", "cancel the rest", "change my budget to $350", "we are 3 friends looking together"), IMMEDIATELY invoke the matching tool(s) in this turn without asking for repetitive confirmation!
-2. Keep formatting clean and scannable with bullet points, property rank numbers (#1, #2...), star ratings (★), and exact AUD weekly figures.`;
+2. Keep formatting clean and scannable with bullet points, property rank numbers (#1, #2...), star ratings (★), and exact AUD weekly figures.
+
+${ANTI_INJECTION_SYSTEM_POLICY}`;
 
       let interaction = await ai.interactions.create({
         model: "gemini-helium",
         system_instruction: systemInstruction,
         tools: MASTER_TOOLS,
-        input: userMessage,
+        input: wrapUntrustedBlock("untrusted_user_message", cleanedUserMessage, 1500),
       });
 
       // Handle up to 3 tool-call rounds (e.g., shortlist + cancel in one command)
@@ -697,11 +722,11 @@ CRITICAL BEHAVIOR & TOOL-CALLING RULES:
         });
       }
 
-      const replyText = interaction.output_text?.trim();
+      const replyText = sanitizeAiReply(interaction.output_text ?? "");
       if (replyText) {
         if (referencedIds.size === 0) {
           const { ranks, propertyIds } = parseMentionedTargets(
-            userMessage,
+            cleanedUserMessage,
             top15,
             fullCatalog
           );

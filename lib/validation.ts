@@ -257,6 +257,10 @@ export const crmMutationSchema = z.discriminatedUnion("action", [
   }),
 ]);
 
+export const privacyDeleteSchema = z.object({
+  confirm: z.literal("DELETE MY DATA"),
+});
+
 export function sanitizeWorkspaceId(raw: string | null | undefined): string {
   const cleaned = (raw ?? "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 64);
   return cleaned || "melbourne-demo-session";

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { redactSensitivePii, sanitizeUntrustedText } from "@/lib/ai-safety";
 import { appendAuditLog, createSupabaseCrmClient } from "@/lib/supabase-crm";
 import { VapiVoiceProvider } from "@/lib/voice/provider";
 
@@ -37,6 +38,13 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: true, ignored: true }, { headers: NO_STORE });
   }
 
+  const safeSummary = redactSensitivePii(
+    sanitizeUntrustedText(event.summary ?? "", 2000)
+  );
+  const safeTranscript = redactSensitivePii(
+    sanitizeUntrustedText(event.transcriptText ?? "", 12000)
+  );
+
   const supa = createSupabaseCrmClient();
   if (supa) {
     await supa
@@ -53,7 +61,8 @@ export async function POST(request: Request) {
           result: {
             providerCallId: event.providerCallId,
             durationSec: event.durationSec,
-            summary: event.summary ?? "",
+            summary: safeSummary,
+            transcriptRedacted: safeTranscript || null,
             recordingUrl: event.recordingUrl ?? null,
           },
           updated_at: new Date().toISOString(),

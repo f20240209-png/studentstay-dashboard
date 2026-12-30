@@ -1,5 +1,12 @@
 import { GoogleGenAI } from "@google/genai";
 import { NextResponse } from "next/server";
+import {
+  ANTI_INJECTION_SYSTEM_POLICY,
+  redactSensitivePii,
+  sanitizeAiReply,
+  sanitizeUntrustedText,
+  wrapUntrustedBlock,
+} from "@/lib/ai-safety";
 import { resolveGeminiApiKey } from "@/lib/env";
 import { MELBOURNE_CATALOG } from "@/lib/melbourne-catalog";
 import { clientIp, rateLimit, tooManyRequests } from "@/lib/rate-limit";
@@ -55,17 +62,20 @@ RULES:
 - Ask one clear next question if any of these are not yet confirmed in the conversation: (1) exact weekly rent & whether electricity/water/Wi-Fi bills are included, (2) RTBA bond amount, (3) earliest move-in date & lease length, (4) video or in-person inspection availability. Once all are answered, thank them warmly and wrap up the call.`;
 
         const historyText = [
-          ...body.turns.map((t) => `${t.speaker}: ${t.text}`),
-          `AGENCY: ${body.agencyUtterance}`,
+          ...body.turns.map(
+            (t) =>
+              `${t.speaker}: ${redactSensitivePii(sanitizeUntrustedText(t.text, 500))}`
+          ),
+          `AGENCY: ${redactSensitivePii(sanitizeUntrustedText(body.agencyUtterance, 500))}`,
         ].join("\n");
 
         const interaction = await ai.interactions.create({
           model: "gemini-helium",
-          system_instruction: modePrompt,
-          input: `Conversation so far:\n${historyText}\n\nRespond with ONLY the exact spoken words of AI_AGENT (no speaker prefix, no markdown):`,
+          system_instruction: `${modePrompt}\n\n${ANTI_INJECTION_SYSTEM_POLICY}`,
+          input: `Conversation so far:\n${wrapUntrustedBlock("untrusted_agency_speech", historyText, 2400)}\n\nRespond with ONLY the exact spoken words of AI_AGENT (no speaker prefix, no markdown):`,
         });
 
-        const spoken = interaction.output_text?.trim();
+        const spoken = sanitizeAiReply(interaction.output_text ?? "", 800);
         if (spoken) {
           return NextResponse.json({ aiReply: spoken, shouldEndCall: /have a great day|thank you for your time|goodbye/i.test(spoken) });
         }

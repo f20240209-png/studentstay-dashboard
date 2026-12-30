@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -21,6 +22,7 @@ import {
   PhoneOff,
   Plus,
   Share2,
+  ShieldCheck,
   Sparkles,
   Star,
   Users,
@@ -1496,6 +1498,32 @@ export default function StudentStayApp() {
           </section>
         </main>
       )}
+
+      <footer className="mt-14 border-t border-[#E3E5DC] bg-[#FCFBF8]/90 no-print">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 xl:px-8 py-5 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#576660]">
+          <div className="inline-flex items-center gap-2 font-semibold">
+            <ShieldCheck className="h-4 w-4 text-[#3D8B74]" />
+            <span>
+              Homivo · Hosted in Sydney, Australia · Protected by Row-Level
+              Security &amp; Victorian Call-Recording Guardrails
+            </span>
+          </div>
+          <div className="flex items-center gap-4 font-bold">
+            <Link
+              href="/privacy"
+              className="text-[#2A6856] hover:text-[#3D8B74] underline underline-offset-4"
+            >
+              Privacy Policy &amp; My Data (Export / Delete)
+            </Link>
+            <Link
+              href="/crm"
+              className="text-[#576660] hover:text-[#26322E]"
+            >
+              Partner CRM
+            </Link>
+          </div>
+        </div>
+      </footer>
 
       {/* Clean Report-First Property Drawer */}
       {activeDrawerProperty && (

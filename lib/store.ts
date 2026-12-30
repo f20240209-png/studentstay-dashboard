@@ -45,6 +45,19 @@ function writeLocalFileMap(record: Record<string, WorkspaceState>): void {
   }
 }
 
+export function evictWorkspaceFromLocalCache(workspaceId: string): void {
+  GLOBAL_MEMORY_CACHE.delete(workspaceId);
+  try {
+    const record = readLocalFileMap();
+    if (workspaceId in record) {
+      delete record[workspaceId];
+      writeLocalFileMap(record);
+    }
+  } catch {
+    // Ignore local file errors on read-only FS
+  }
+}
+
 export function generateAiAgentPhone(seed: string): string {
   let hash = 0;
   for (let i = 0; i < seed.length; i++) {

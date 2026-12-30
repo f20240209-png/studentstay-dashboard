@@ -74,6 +74,10 @@ const voiceUrl = toDataUrl(
     .replaceAll('from "./scoring"', `from "${scoringUrl}"`)
 );
 
+const aiSafetyUrl = toDataUrl(
+  await fs.readFile(new URL("../lib/ai-safety.ts", import.meta.url), "utf8")
+);
+
 const agentUrl = toDataUrl(
   (
     await fs.readFile(
@@ -89,6 +93,7 @@ const agentUrl = toDataUrl(
       'import { resolveGeminiApiKey } from "./env";',
       "const resolveGeminiApiKey = () => undefined;"
     )
+    .replaceAll('from "./ai-safety"', `from "${aiSafetyUrl}"`)
     .replaceAll('from "./types"', `from "${typesUrl}"`)
     .replaceAll('from "./melbourne-catalog"', `from "${catalogUrl}"`)
     .replaceAll('from "./scoring"', `from "${scoringUrl}"`)
