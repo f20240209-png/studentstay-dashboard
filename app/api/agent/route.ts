@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import { redactSensitivePii } from "@/lib/ai-safety";
+import { getActiveMelbourneCatalog } from "@/lib/listings-repo";
 import { runMasterAgentCommand } from "@/lib/master-agent";
 import { enforceDailyQuota, getRuntimeControls } from "@/lib/quotas";
 import { clientIp, rateLimit, tooManyRequests } from "@/lib/rate-limit";
@@ -51,15 +53,17 @@ export async function POST(request: Request) {
     const text = parsed.data.message;
 
     const state = await loadWorkspace(workspaceId, authUser?.id);
+    const { listings: activeCatalog } = await getActiveMelbourneCatalog();
+    const safeStoredUserText = redactSensitivePii(text);
     const userMsgId = crypto.randomUUID();
     state.chatHistory.push({
       id: userMsgId,
       role: "user",
-      text,
+      text: safeStoredUserText,
       createdAt: new Date().toISOString(),
     });
 
-    const result = await runMasterAgentCommand(state, text);
+    const result = await runMasterAgentCommand(state, text, activeCatalog);
 
     state.chatHistory.push({
       id: `${userMsgId}:reply`,

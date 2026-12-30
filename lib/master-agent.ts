@@ -185,9 +185,10 @@ function executeToolOnState(
   toolName: string,
   args: Record<string, unknown>,
   executedActions: string[],
-  referencedIds: Set<string>
+  referencedIds: Set<string>,
+  baseCatalog: CatalogListing[] = MELBOURNE_CATALOG
 ): Record<string, unknown> {
-  const fullCatalog = [...state.customListings, ...MELBOURNE_CATALOG];
+  const fullCatalog = [...state.customListings, ...baseCatalog];
   const { top15 } = rankAndSelectTop15(
     fullCatalog,
     state.preferences,
@@ -578,7 +579,8 @@ export function computePropertyDownsides(
  */
 export async function runMasterAgentCommand(
   state: WorkspaceState,
-  userMessage: string
+  userMessage: string,
+  baseCatalog: CatalogListing[] = MELBOURNE_CATALOG
 ): Promise<MasterAgentExecutionResult> {
   const executedActions: string[] = [];
   const referencedIds = new Set<string>();
@@ -597,7 +599,7 @@ export async function runMasterAgentCommand(
   if (apiKey) {
     try {
       const ai = new GoogleGenAI({ apiKey });
-      const fullCatalog = [...state.customListings, ...MELBOURNE_CATALOG];
+      const fullCatalog = [...state.customListings, ...baseCatalog];
       const { top15 } = rankAndSelectTop15(
         fullCatalog,
         state.preferences,
@@ -709,7 +711,8 @@ ${ANTI_INJECTION_SYSTEM_POLICY}`;
             step.name,
             step.arguments ?? {},
             executedActions,
-            referencedIds
+            referencedIds,
+            baseCatalog
           ),
         }));
 
@@ -747,7 +750,13 @@ ${ANTI_INJECTION_SYSTEM_POLICY}`;
   }
 
   // Zero-Key Built-In Deterministic Master Agent (100% free & instant out-of-the-box)
-  return runBuiltInDeterministicAgent(state, userMessage, executedActions, referencedIds);
+  return runBuiltInDeterministicAgent(
+    state,
+    cleanedUserMessage,
+    executedActions,
+    referencedIds,
+    baseCatalog
+  );
 }
 
 function parseMentionedTargets(
@@ -803,10 +812,11 @@ function runBuiltInDeterministicAgent(
   state: WorkspaceState,
   userMessage: string,
   executedActions: string[],
-  referencedIds: Set<string>
+  referencedIds: Set<string>,
+  baseCatalog: CatalogListing[] = MELBOURNE_CATALOG
 ): MasterAgentExecutionResult {
   const lower = userMessage.toLowerCase();
-  const fullCatalog = [...state.customListings, ...MELBOURNE_CATALOG];
+  const fullCatalog = [...state.customListings, ...baseCatalog];
   const { top15 } = rankAndSelectTop15(
     fullCatalog,
     state.preferences,
@@ -864,7 +874,8 @@ function runBuiltInDeterministicAgent(
         cancelPropertyIds: cancelOtherMatch ? [] : mentionedPropertyIds,
       },
       executedActions,
-      referencedIds
+      referencedIds,
+      baseCatalog
     );
 
     if (res.ok) {
@@ -901,7 +912,8 @@ function runBuiltInDeterministicAgent(
       "shortlist_properties",
       { ranks, propertyIds: mentionedPropertyIds },
       executedActions,
-      referencedIds
+      referencedIds,
+      baseCatalog
     );
     const activeNonShortlisted = Object.values(state.propertyStates).filter(
       (ps) => ps.stage === "REPORT_READY" || ps.stage === "ENQUIRED"
@@ -944,7 +956,8 @@ function runBuiltInDeterministicAgent(
       "update_preferences_and_weights",
       args,
       executedActions,
-      referencedIds
+      referencedIds,
+      baseCatalog
     );
     const updated = rankAndSelectTop15(
       fullCatalog,
@@ -1024,7 +1037,8 @@ function runBuiltInDeterministicAgent(
       "inquire_properties",
       { ranks, propertyIds: mentionedPropertyIds, customQuestions },
       executedActions,
-      referencedIds
+      referencedIds,
+      baseCatalog
     );
 
     const refreshed = rankAndSelectTop15(

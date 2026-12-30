@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
-import { MELBOURNE_CATALOG } from "@/lib/melbourne-catalog";
+import { redactSensitivePii, sanitizeUntrustedText } from "@/lib/ai-safety";
+import { getActiveMelbourneCatalog } from "@/lib/listings-repo";
+import { enforceDailyQuota, getRuntimeControls } from "@/lib/quotas";
 import { clientIp, rateLimit, tooManyRequests } from "@/lib/rate-limit";
 import { formatAud } from "@/lib/scoring";
 import { buildSnapshotAsync, loadWorkspace, saveWorkspace } from "@/lib/store";
@@ -27,8 +29,44 @@ export async function POST(request: Request) {
     if (!parsed.ok) return parsed.response;
     const body = parsed.data;
 
+    const controls = await getRuntimeControls();
+    if (!controls.map.voice_calls_enabled) {
+      return NextResponse.json(
+        {
+          error:
+            "AI Voice calls are temporarily paused by Homivo operations. Please try again shortly.",
+        },
+        { status: 503 }
+      );
+    }
+
+    const quota = await enforceDailyQuota({
+      scopeKey: authUser ? `user:${authUser.id}` : `guest:${workspaceId}`,
+      metric:
+        body.callMode === "OUTBOUND_CANCELLATION"
+          ? "voice_cancellations"
+          : "voice_enquiries",
+      authenticated: Boolean(authUser),
+      increment: 1,
+    });
+    if (!quota.allowed) {
+      return NextResponse.json(
+        {
+          error: `Daily AI voice call limit reached (${quota.limit}/day). Please try again tomorrow.`,
+        },
+        { status: 429 }
+      );
+    }
+
+    const sanitizedTurns = body.turns.map((turn) => ({
+      ...turn,
+      speakerName: sanitizeUntrustedText(turn.speakerName, 120),
+      text: redactSensitivePii(sanitizeUntrustedText(turn.text, 800)),
+    }));
+
     const state = await loadWorkspace(workspaceId, authUser?.id);
-    const fullCatalog = [...state.customListings, ...MELBOURNE_CATALOG];
+    const { listings: activeCatalog } = await getActiveMelbourneCatalog();
+    const fullCatalog = [...state.customListings, ...activeCatalog];
     const listing = fullCatalog.find((c) => c.id === body.propertyId);
     if (!listing) {
       return NextResponse.json({ error: "Property not found" }, { status: 404 });
@@ -39,7 +77,7 @@ export async function POST(request: Request) {
         listing,
         state.profile,
         state.propertyStates[listing.id],
-        body.turns
+        sanitizedTurns
       );
       state.activityLog.unshift({
         id: crypto.randomUUID(),
@@ -54,7 +92,7 @@ export async function POST(request: Request) {
     }
 
     // Parse any live spoken overrides from the actual conversation transcript!
-    const agencyText = body.turns
+    const agencyText = sanitizedTurns
       .filter((t) => t.speaker === "AGENCY")
       .map((t) => t.text)
       .join(" ");
@@ -66,7 +104,7 @@ export async function POST(request: Request) {
       state.preferences,
       {
         direction: body.callMode,
-        liveTranscriptOverride: body.turns,
+        liveTranscriptOverride: sanitizedTurns,
       }
     );
 
@@ -134,7 +172,7 @@ export async function POST(request: Request) {
       propertyId: listing.id,
     });
 
-    await saveWorkspace(state);
+    await saveWorkspace(state, authUser?.id);
     return NextResponse.json(await buildSnapshotAsync(state));
   } catch (error) {
     return NextResponse.json(

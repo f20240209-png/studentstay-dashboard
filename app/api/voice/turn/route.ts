@@ -8,7 +8,8 @@ import {
   wrapUntrustedBlock,
 } from "@/lib/ai-safety";
 import { resolveGeminiApiKey } from "@/lib/env";
-import { MELBOURNE_CATALOG } from "@/lib/melbourne-catalog";
+import { getActiveMelbourneCatalog } from "@/lib/listings-repo";
+import { getRuntimeControls } from "@/lib/quotas";
 import { clientIp, rateLimit, tooManyRequests } from "@/lib/rate-limit";
 import { loadWorkspace } from "@/lib/store";
 import { getAuthenticatedUser } from "@/lib/supabase/server";
@@ -34,8 +35,20 @@ export async function POST(request: Request) {
     if (!parsed.ok) return parsed.response;
     const body = parsed.data;
 
+    const controls = await getRuntimeControls();
+    if (!controls.map.voice_calls_enabled) {
+      return NextResponse.json(
+        {
+          error:
+            "AI Voice calls are temporarily paused by Homivo operations. Please try again shortly.",
+        },
+        { status: 503 }
+      );
+    }
+
     const state = await loadWorkspace(workspaceId, authUser?.id);
-    const fullCatalog = [...state.customListings, ...MELBOURNE_CATALOG];
+    const { listings: activeCatalog } = await getActiveMelbourneCatalog();
+    const fullCatalog = [...state.customListings, ...activeCatalog];
     const listing =
       fullCatalog.find((c) => c.id === body.propertyId) ?? fullCatalog[0];
     const firstName = state.profile.name.split(" ")[0] || "Alex";

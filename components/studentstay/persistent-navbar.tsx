@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Building2, LogIn, LogOut, Share2, Sliders, UserCheck } from "lucide-react";
+import { LogIn, LogOut, Share2, ShieldCheck, Sliders, UserCheck } from "lucide-react";
 import { MELBOURNE_CAMPUSES, type WorkspaceSnapshot } from "@/lib/types";
 import HomeyLogo from "./homey-logo";
 
@@ -112,16 +112,15 @@ export default function PersistentNavbar({
           })}
         </nav>
 
-        {/* Right Account / AI Phone Number / Sign Up CTA */}
+        {/* Right Account / AI Phone Number / Privacy / Sign Up CTA */}
         <div className="order-2 lg:order-3 flex items-center gap-1.5 xl:gap-2 shrink-0">
           <Link
-            href="/crm"
-            title="Open Homivo B2B Partner & Lead CRM (Supabase)"
+            href="/privacy"
+            title="Australian Privacy Policy & Export / Delete My Data"
             className="inline-flex items-center gap-1 rounded-full bg-[#EFEFE7] hover:bg-[#E4E5DC] border border-[#DCDCD0] px-2.5 py-1.5 text-xs font-bold text-[#3B4A44] transition"
           >
-            <Building2 className="h-3.5 w-3.5 text-[#3D8B74]" />
-            <span className="hidden 2xl:inline">Partner</span>
-            <span>CRM</span>
+            <ShieldCheck className="h-3.5 w-3.5 text-[#3D8B74]" />
+            <span className="hidden xl:inline">Privacy</span>
           </Link>
           {isOnboarded ? (
             <>

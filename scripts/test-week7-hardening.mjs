@@ -94,6 +94,34 @@ assert.equal(
 );
 assert.equal(validation.privacyDeleteSchema.safeParse({}).success, false);
 
+// 6. Audit regression checks: voice routes enforce kill switch, auth ownership, PII redaction & Postgres catalog
+const voiceCompleteSrc = await fs.readFile(
+  new URL("../app/api/voice/complete/route.ts", import.meta.url),
+  "utf8"
+);
+assert.equal(voiceCompleteSrc.includes("voice_calls_enabled"), true);
+assert.equal(voiceCompleteSrc.includes("redactSensitivePii"), true);
+assert.equal(voiceCompleteSrc.includes("getActiveMelbourneCatalog"), true);
+assert.equal(
+  voiceCompleteSrc.includes("await saveWorkspace(state);"),
+  false,
+  "voice/complete must always pass authUser?.id to saveWorkspace"
+);
+
+const voiceTurnSrc = await fs.readFile(
+  new URL("../app/api/voice/turn/route.ts", import.meta.url),
+  "utf8"
+);
+assert.equal(voiceTurnSrc.includes("voice_calls_enabled"), true);
+assert.equal(voiceTurnSrc.includes("getActiveMelbourneCatalog"), true);
+
+const agentRouteSrc = await fs.readFile(
+  new URL("../app/api/agent/route.ts", import.meta.url),
+  "utf8"
+);
+assert.equal(agentRouteSrc.includes("getActiveMelbourneCatalog"), true);
+assert.equal(agentRouteSrc.includes("redactSensitivePii"), true);
+
 console.log(
-  "PASS — Week 7 CSP headers, prompt-injection guardrails, Australian PII redaction & privacy schemas verified."
+  "PASS — Week 7 CSP headers, prompt-injection guardrails, Australian PII redaction, voice audit fixes & privacy schemas verified."
 );
